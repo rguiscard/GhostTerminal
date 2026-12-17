@@ -1220,14 +1220,6 @@ TermView::_DrawLinePart(float x1, float y1, Attributes attr,
 	inView->MovePenTo(x1, y1 + fFontAscent);
 	inView->DrawString((char *)buf);
 	inView->SetDrawingMode(B_OP_COPY);
-	{
-		FILE* f = fopen("/tmp/ghostty-draw-debug.txt", "a");
-		if (f != NULL) {
-			fprintf(f, "    text x=%f y=%f '%.*s'\n", (double)x1,
-				(double)y1, (int)width, buf);
-			fclose(f);
-		}
-	}
 }
 
 
@@ -1767,19 +1759,6 @@ TermView::Draw(BRect updateRect)
 
 	// Draw in layer order: below-background images, cell backgrounds,
 	// below-text images, text, above-text images.
-	{
-		FILE* f = fopen("/tmp/ghostty-draw-debug.txt", "a");
-		if (f != NULL) {
-			const TerminalImagePlacement* pl = fTextBuffer->Images();
-			int32 n = fTextBuffer->ImageCount();
-			fprintf(f, "Draw x1=%d y1=%d x2=%d y2=%d images=%d\n",
-				(int)x1, (int)y1, (int)x2, (int)y2, (int)n);
-			for (int32 i = 0; i < n; i++)
-				fprintf(f, "  img %d layer=%d z=%d\n", (int)i,
-					(int)pl[i].layer, (int)pl[i].z);
-			fclose(f);
-		}
-	}
 	_DrawImages(GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND);
 
 	_DrawRows(x1, y1, x2, y2, kDrawBackground);
