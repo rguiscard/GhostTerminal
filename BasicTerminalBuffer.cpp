@@ -109,7 +109,9 @@ BasicTerminalBuffer::BasicTerminalBuffer()
 	fScreenReverseVideoMode(false),
 	fTabStops(NULL),
 	fEncoding(M_UTF8),
-	fCaptureFile(-1)
+	fCaptureFile(-1),
+	fImages(NULL),
+	fImageCount(0)
 {
 }
 
@@ -119,6 +121,7 @@ BasicTerminalBuffer::~BasicTerminalBuffer()
 	delete fHistory;
 	_FreeLines(fScreen, fHeight);
 	delete[] fTabStops;
+	delete[] fImages;
 
 	if (fCaptureFile >= 0)
 		close(fCaptureFile);
@@ -1446,6 +1449,26 @@ void
 BasicTerminalBuffer::BridgeClearScreen()
 {
 	_ClearLines(0, fHeight - 1);
+}
+
+
+void
+BasicTerminalBuffer::BridgeSetImages(const TerminalImagePlacement* placements,
+	int32 count)
+{
+	delete[] fImages;
+	fImages = NULL;
+	fImageCount = 0;
+
+	if (placements == NULL || count <= 0)
+		return;
+
+	fImages = new(std::nothrow) TerminalImagePlacement[count];
+	if (fImages == NULL)
+		return;
+
+	memcpy(fImages, placements, sizeof(TerminalImagePlacement) * count);
+	fImageCount = count;
 }
 
 

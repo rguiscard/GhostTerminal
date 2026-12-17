@@ -57,12 +57,14 @@ GhosttyVT::GhosttyVT()
 	fRenderState(NULL),
 	fRowIterator(NULL),
 	fRowCells(NULL),
+	fImageIterator(NULL),
 	fKeyEncoder(NULL),
 	fKeyEvent(NULL),
 	fLocker("GhosttyVT"),
 	fShell(NULL),
 	fBuffer(NULL),
 	fSyncedHistoryRows(0),
+	fLastPlacementsGeneration(0),
 	fCursorStyle(BLOCK_CURSOR)
 {
 }
@@ -112,6 +114,13 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 		return B_NO_MEMORY;
 	}
 
+	result = ghostty_render_state_image_iterator_new(NULL, &fImageIterator);
+	if (result != GHOSTTY_SUCCESS || fImageIterator == NULL) {
+		fImageIterator = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
 	result = ghostty_key_encoder_new(NULL, &fKeyEncoder);
 	if (result != GHOSTTY_SUCCESS || fKeyEncoder == NULL) {
 		fKeyEncoder = NULL;
@@ -149,6 +158,10 @@ GhosttyVT::Free()
 		ghostty_key_encoder_free(fKeyEncoder);
 		fKeyEncoder = NULL;
 	}
+	if (fImageIterator != NULL) {
+		ghostty_render_state_image_iterator_free(fImageIterator);
+		fImageIterator = NULL;
+	}
 	if (fRowCells != NULL) {
 		ghostty_render_state_row_cells_free(fRowCells);
 		fRowCells = NULL;
@@ -167,6 +180,7 @@ GhosttyVT::Free()
 	}
 
 	fSyncedHistoryRows = 0;
+	fLastPlacementsGeneration = 0;
 }
 
 
@@ -197,14 +211,16 @@ GhosttyVT::Write(const uint8_t* data, size_t len)
 
 
 status_t
-GhosttyVT::Resize(int columns, int rows)
+GhosttyVT::Resize(int columns, int rows, int cellWidthPx, int cellHeightPx)
 {
 	if (fTerminal == NULL)
 		return B_NO_INIT;
 
 	Lock();
 	GhosttyResult result = ghostty_terminal_resize(fTerminal,
-		(uint16_t)columns, (uint16_t)rows, 0, 0);
+		(uint16_t)columns, (uint16_t)rows,
+		(uint32_t)(cellWidthPx > 0 ? cellWidthPx : 0),
+		(uint32_t)(cellHeightPx > 0 ? cellHeightPx : 0));
 	Unlock();
 	return result == GHOSTTY_SUCCESS ? B_OK : B_ERROR;
 }
@@ -346,6 +362,150 @@ GhosttyVT::KittyKeyboardEnabled() const
 }
 
 
+bool
+GhosttyVT::KittyGraphicsEnabled() const
+{
+	bool enabled = false;
+	if (ghostty_build_info(GHOSTTY_BUILD_INFO_KITTY_GRAPHICS, &enabled)
+			!= GHOSTTY_SUCCESS) {
+		return false;
+	}
+	return enabled;
+}
+
+
+int32
+GhosttyVT::ReadImagePlacements(TerminalImagePlacement* out, int32 max) const
+{
+	if (out == NULL || max <= 0 || fRenderState == NULL
+		|| fImageIterator == NULL) {
+		return 0;
+	}
+
+	if (ghostty_render_state_get(fRenderState,
+			GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR, &fImageIterator)
+			!= GHOSTTY_SUCCESS) {
+		return 0;
+	}
+
+	int32 count = 0;
+	while (count < max && ghostty_render_state_image_iterator_next(
+			fImageIterator)) {
+		TerminalImagePlacement& p = out[count];
+
+		uint32_t imageID = 0;
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_ID, &imageID);
+		uint64_t generation = 0;
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION, &generation);
+
+		GhosttyImageLayer layer = GHOSTTY_IMAGE_LAYER_ABOVE_TEXT;
+		int32_t z = 0, vcol = 0, vrow = 0;
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_LAYER, &layer);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_Z, &z);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_COL, &vcol);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_ROW, &vrow);
+
+		uint32_t gcols = 0, grows = 0, offx = 0, offy = 0;
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_GRID_COLS, &gcols);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_GRID_ROWS, &grows);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_X, &offx);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_Y, &offy);
+
+		uint32_t pwidth = 0, pheight = 0, sx = 0, sy = 0, sw = 0, sh = 0;
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_WIDTH, &pwidth);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_HEIGHT, &pheight);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_X, &sx);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_Y, &sy);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_WIDTH, &sw);
+		ghostty_render_state_image_get(fImageIterator,
+			GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_HEIGHT, &sh);
+
+		p.imageID = (int32)imageID;
+		p.generation = generation;
+		p.layer = (int32)layer;
+		p.z = (int32)z;
+		p.viewportCol = (int32)vcol;
+		p.viewportRow = (int32)vrow;
+		p.gridCols = (int32)gcols;
+		p.gridRows = (int32)grows;
+		p.cellOffsetX = (int32)offx;
+		p.cellOffsetY = (int32)offy;
+		p.pixelWidth = (int32)pwidth;
+		p.pixelHeight = (int32)pheight;
+		p.sourceX = (int32)sx;
+		p.sourceY = (int32)sy;
+		p.sourceWidth = (int32)sw;
+		p.sourceHeight = (int32)sh;
+		count++;
+	}
+
+	return count;
+}
+
+
+bool
+GhosttyVT::ReadImagePixels(uint32_t imageID, const uint8_t** pixels,
+	int32& width, int32& height, int32& format, uint64* generation) const
+{
+	if (pixels == NULL || fTerminal == NULL)
+		return false;
+
+	fLocker.Lock();
+	GhosttyKittyGraphics graphics = NULL;
+	bool ok = ghostty_terminal_get(fTerminal,
+		GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) == GHOSTTY_SUCCESS
+		&& graphics != NULL;
+	GhosttyKittyGraphicsImage image = ok
+		? ghostty_kitty_graphics_image(graphics, imageID) : NULL;
+	if (image != NULL) {
+		uint32_t w = 0, h = 0;
+		int32_t fmt = 0;
+		uint64_t gen = 0;
+		GhosttyString data = { NULL, 0 };
+		if (ghostty_kitty_graphics_image_get(image,
+				GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH, &w) == GHOSTTY_SUCCESS
+			&& ghostty_kitty_graphics_image_get(image,
+				GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT, &h) == GHOSTTY_SUCCESS
+			&& ghostty_kitty_graphics_image_get(image,
+				GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT, &fmt) == GHOSTTY_SUCCESS
+			&& ghostty_kitty_graphics_image_get(image,
+				GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &data) == GHOSTTY_SUCCESS
+			&& data.ptr != NULL) {
+			width = (int32)w;
+			height = (int32)h;
+			format = (int32)fmt;
+			*pixels = (const uint8_t*)data.ptr;
+			if (generation != NULL) {
+				ghostty_kitty_graphics_image_get(image,
+					GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION, &gen);
+				*generation = gen;
+			}
+		} else {
+			ok = false;
+		}
+	} else {
+		ok = false;
+	}
+	fLocker.Unlock();
+	return ok;
+}
+
+
 void
 GhosttyVT::GetTitle(BString& title) const
 {
@@ -426,6 +586,18 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 			GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty) != GHOSTTY_SUCCESS) {
 		return;
 	}
+
+	// Image placement changes may not mark text rows dirty, so watch the
+	// placement generation and force a full redraw when it changes.
+	uint64_t placementsGeneration = 0;
+	if (ghostty_render_state_get(fRenderState,
+			GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION,
+			&placementsGeneration) == GHOSTTY_SUCCESS
+		&& placementsGeneration != fLastPlacementsGeneration) {
+		fLastPlacementsGeneration = placementsGeneration;
+		dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
+	}
+
 	if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE)
 		return;
 
@@ -538,6 +710,16 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 	buffer->BridgeSetCursor(cursorX, cursorY);
 
 	_SyncHistory(buffer);
+
+	// Collect image placements for this frame. The render state is clean
+	// only after we read them, so do it before ghostty_render_state_clean.
+	const int32 kMaxPlacements = 64;
+	TerminalImagePlacement placements[kMaxPlacements];
+	int32 placementCount = 0;
+	if (fImageIterator != NULL) {
+		placementCount = ReadImagePlacements(placements, kMaxPlacements);
+	}
+	buffer->BridgeSetImages(placements, placementCount);
 
 	// Mark dirty lines for TermView to redraw.
 	if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL) {

@@ -28,6 +28,9 @@
 #include "TermViewHighlight.h"
 
 
+class BBitmap;
+
+
 class ActiveProcessInfo;
 class BClipboard;
 class BMessageRunner;
@@ -43,6 +46,7 @@ class ShellParameters;
 class TermBuffer;
 class TerminalBuffer;
 class Shell;
+class GhosttyVT;
 
 
 class TermView : public BView, private TermViewHighlighter {
@@ -212,6 +216,10 @@ private:
 									Highlight* highlight, bool cursor,
 									BView* inView);
 			void				_DrawCursor();
+			void				_DrawImages();
+			void				_ClearImageCache();
+			BBitmap*			_ImageBitmapFor(GhosttyVT* ghostty,
+									int32 imageID, uint64 generation);
 			void				_InvalidateTextRange(TermPos start,
 									TermPos end);
 
@@ -365,6 +373,17 @@ private:
 			HyperLinkState*		fHyperLinkState;
 			HyperLinkMenuState*	fHyperLinkMenuState;
 			State*				fActiveState;
+
+			// kitty graphics bitmap cache (keyed by image ID + generation)
+			struct ImageCacheEntry {
+				int32		imageID;
+				uint64		generation;
+				BBitmap*	bitmap;
+			};
+			static const int32	kImageCacheMax = 64;
+			static const int32	kMaxImagePlacements = 64;
+			ImageCacheEntry*	fImageCache;
+			int32				fImageCacheCount;
 };
 
 

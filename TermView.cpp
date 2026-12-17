@@ -26,6 +26,7 @@
 #include <new>
 #include <Alert.h>
 #include <Application.h>
+#include <Bitmap.h>
 #include <Beep.h>
 #include <Catalog.h>
 #include <Clipboard.h>
@@ -302,6 +303,8 @@ TermView::_InitObject(const ShellParameters& shellParameters)
 	fHyperLinkState = new(std::nothrow) HyperLinkState(this);
 	fHyperLinkMenuState = new(std::nothrow) HyperLinkMenuState(this);
 	fActiveState = NULL;
+	fImageCache = NULL;
+	fImageCacheCount = 0;
 
 	fTextBuffer = new(std::nothrow) TerminalBuffer;
 	if (fTextBuffer == NULL)
@@ -364,6 +367,7 @@ TermView::~TermView()
 	delete fSyncRunner;
 	delete fAutoScrollRunner;
 	delete fCharClassifier;
+	_ClearImageCache();
 	delete fTextBuffer;
 	delete shell;
 }
@@ -558,7 +562,7 @@ TermView::SetTermSize(int rows, int columns, bool notifyShell)
 
 	// Resize libghostty-vt first, so the bridge repopulates at the new size.
 	if (fShell != NULL && fShell->Ghostty() != NULL)
-		fShell->Ghostty()->Resize(columns, rows);
+		fShell->Ghostty()->Resize(columns, rows, (int)fFontWidth, fFontHeight);
 
 	{
 		BAutolock _(fTextBuffer);
@@ -834,6 +838,12 @@ TermView::SetTermFont(const BFont *font)
 	_ScrollTo(0, false);
 	if (fScrollBar != NULL)
 		fScrollBar->SetSteps(fFontHeight, fFontHeight * fRows);
+
+	// Let libghostty know the cell pixel size (needed for image placement).
+	if (fShell != NULL && fShell->Ghostty() != NULL) {
+		fShell->Ghostty()->Resize(fColumns, fRows, (int)fFontWidth,
+			fFontHeight);
+	}
 }
 
 
@@ -1282,6 +1292,220 @@ TermView::_IsCursorVisible() const
 
 
 void
+TermView::_ClearImageCache()
+{
+	if (fImageCache != NULL) {
+		for (int32 i = 0; i < fImageCacheCount; i++)
+			delete fImageCache[i].bitmap;
+		delete[] fImageCache;
+	}
+	fImageCache = NULL;
+	fImageCacheCount = 0;
+}
+
+
+BBitmap*
+TermView::_ImageBitmapFor(GhosttyVT* ghostty, int32 imageID, uint64 generation)
+{
+	for (int32 i = 0; i < fImageCacheCount; i++) {
+		if (fImageCache[i].imageID == imageID
+			&& fImageCache[i].generation == generation) {
+			return fImageCache[i].bitmap;
+		}
+	}
+
+	const uint8_t* pixels = NULL;
+	int32 width = 0, height = 0, format = 0;
+	if (!ghostty->ReadImagePixels((uint32_t)imageID, &pixels, width, height,
+			format, NULL)
+		|| pixels == NULL || width <= 0 || height <= 0) {
+		return NULL;
+	}
+
+	BBitmap* bitmap = new(std::nothrow) BBitmap(
+		BRect(0, 0, width - 1, height - 1), B_RGB32);
+	if (bitmap == NULL)
+		return NULL;
+	if (bitmap->InitCheck() != B_OK) {
+		delete bitmap;
+		return NULL;
+	}
+
+	uint8_t* bits = (uint8_t*)bitmap->Bits();
+	int32 bpr = bitmap->BytesPerRow();
+
+	if (format == GHOSTTY_KITTY_IMAGE_FORMAT_RGB) {
+		for (int32 y = 0; y < height; y++) {
+			const uint8_t* src = pixels + (size_t)y * width * 3;
+			uint8_t* dst = bits + (size_t)y * bpr;
+			for (int32 x = 0; x < width; x++) {
+				dst[0] = src[2];
+				dst[1] = src[1];
+				dst[2] = src[0];
+				dst[3] = 0xFF;
+				src += 3;
+				dst += 4;
+			}
+		}
+	} else if (format == GHOSTTY_KITTY_IMAGE_FORMAT_RGBA) {
+		for (int32 y = 0; y < height; y++) {
+			const uint8_t* src = pixels + (size_t)y * width * 4;
+			uint8_t* dst = bits + (size_t)y * bpr;
+			for (int32 x = 0; x < width; x++) {
+				uint8_t r = src[0], g = src[1], b = src[2], a = src[3];
+				// Haiku's B_RGB32 alpha byte expects premultiplied values.
+				dst[0] = (uint8_t)(b * a / 255);
+				dst[1] = (uint8_t)(g * a / 255);
+				dst[2] = (uint8_t)(r * a / 255);
+				dst[3] = a;
+				src += 4;
+				dst += 4;
+			}
+		}
+	} else if (format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY) {
+		for (int32 y = 0; y < height; y++) {
+			const uint8_t* src = pixels + (size_t)y * width;
+			uint8_t* dst = bits + (size_t)y * bpr;
+			for (int32 x = 0; x < width; x++) {
+				uint8_t v = src[x];
+				dst[0] = v; dst[1] = v; dst[2] = v; dst[3] = 0xFF;
+				dst += 4;
+			}
+		}
+	} else if (format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA) {
+		for (int32 y = 0; y < height; y++) {
+			const uint8_t* src = pixels + (size_t)y * width * 2;
+			uint8_t* dst = bits + (size_t)y * bpr;
+			for (int32 x = 0; x < width; x++) {
+				uint8_t v = src[0], a = src[1];
+				uint8_t pv = (uint8_t)(v * a / 255);
+				dst[0] = pv; dst[1] = pv; dst[2] = pv; dst[3] = a;
+				src += 2;
+				dst += 4;
+			}
+		}
+	} else {
+		delete bitmap;
+		return NULL;
+	}
+
+	if (fImageCacheCount >= kImageCacheMax) {
+		delete bitmap;
+		return NULL;
+	}
+
+	ImageCacheEntry* newCache = new(std::nothrow)
+		ImageCacheEntry[fImageCacheCount + 1];
+	if (newCache == NULL) {
+		delete bitmap;
+		return NULL;
+	}
+	for (int32 i = 0; i < fImageCacheCount; i++)
+		newCache[i] = fImageCache[i];
+	newCache[fImageCacheCount].imageID = imageID;
+	newCache[fImageCacheCount].generation = generation;
+	newCache[fImageCacheCount].bitmap = bitmap;
+	delete[] fImageCache;
+	fImageCache = newCache;
+	fImageCacheCount++;
+
+	return bitmap;
+}
+
+
+void
+TermView::_DrawImages()
+{
+	const TerminalImagePlacement* placements = fTextBuffer->Images();
+	int32 count = fTextBuffer->ImageCount();
+	if (placements == NULL || count <= 0) {
+		if (fImageCacheCount > 0)
+			_ClearImageCache();
+		return;
+	}
+
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty == NULL)
+		return;
+
+	// Order the placements by layer, then z (stable enough for our needs).
+	int32 order[kMaxImagePlacements];
+	int32 orderCount = 0;
+	for (int32 i = 0; i < count && i < kMaxImagePlacements; i++)
+		order[orderCount++] = i;
+
+	for (int32 i = 0; i < orderCount; i++) {
+		for (int32 j = i + 1; j < orderCount; j++) {
+			const TerminalImagePlacement& a = placements[order[i]];
+			const TerminalImagePlacement& b = placements[order[j]];
+			if (b.layer < a.layer || (b.layer == a.layer && b.z < a.z)) {
+				int32 t = order[i];
+				order[i] = order[j];
+				order[j] = t;
+			}
+		}
+	}
+
+	for (int32 k = 0; k < orderCount; k++) {
+		const TerminalImagePlacement& p = placements[order[k]];
+		if (p.pixelWidth <= 0 || p.pixelHeight <= 0
+			|| p.sourceWidth <= 0 || p.sourceHeight <= 0) {
+			continue;
+		}
+
+		BBitmap* bitmap = _ImageBitmapFor(ghostty, p.imageID, p.generation);
+		if (bitmap == NULL)
+			continue;
+
+		float left = fFontWidth * p.viewportCol + p.cellOffsetX;
+		float top = _LineOffset(p.viewportRow) + p.cellOffsetY;
+		BRect dst(left, top, left + p.pixelWidth - 1,
+			top + p.pixelHeight - 1);
+
+		BRect src(p.sourceX, p.sourceY,
+			p.sourceX + p.sourceWidth - 1,
+			p.sourceY + p.sourceHeight - 1);
+		BRect bitmapBounds = bitmap->Bounds();
+		if (src.left < bitmapBounds.left) src.left = bitmapBounds.left;
+		if (src.top < bitmapBounds.top) src.top = bitmapBounds.top;
+		if (src.right > bitmapBounds.right) src.right = bitmapBounds.right;
+		if (src.bottom > bitmapBounds.bottom) src.bottom = bitmapBounds.bottom;
+		if (src.Width() < 1 || src.Height() < 1)
+			continue;
+
+		SetDrawingMode(B_OP_ALPHA);
+		DrawBitmap(bitmap, src, dst);
+		SetDrawingMode(B_OP_COPY);
+	}
+
+	// Drop cache entries no longer referenced by any placement.
+	int32 keep = 0;
+	for (int32 i = 0; i < fImageCacheCount; i++) {
+		bool used = false;
+		for (int32 j = 0; j < count; j++) {
+			if (placements[j].imageID == fImageCache[i].imageID
+				&& placements[j].generation == fImageCache[i].generation) {
+				used = true;
+				break;
+			}
+		}
+		if (used) {
+			if (keep != i)
+				fImageCache[keep] = fImageCache[i];
+			keep++;
+		} else {
+			delete fImageCache[i].bitmap;
+		}
+	}
+	fImageCacheCount = keep;
+	if (fImageCacheCount == 0) {
+		delete[] fImageCache;
+		fImageCache = NULL;
+	}
+}
+
+
+void
 TermView::_BlinkCursor()
 {
 	bool wasVisible = _IsCursorVisible();
@@ -1508,6 +1732,8 @@ TermView::Draw(BRect updateRect)
 			}
 		}
 	}
+
+	_DrawImages();
 
 	if (fInline && fInline->IsActive())
 		_DrawInlineMethodString();

@@ -22,6 +22,7 @@
 class BString;
 class Shell;
 class TerminalBuffer;
+struct TerminalImagePlacement;
 
 
 /*!
@@ -47,7 +48,9 @@ public:
 
 			// Writing (PTY reader thread)
 			void				Write(const uint8_t* data, size_t len);
-			status_t			Resize(int columns, int rows);
+			status_t			Resize(int columns, int rows,
+									int cellWidthPx = 0,
+									int cellHeightPx = 0);
 
 			// Options (window thread)
 			void				SetColors(const rgb_color* palette,
@@ -70,6 +73,24 @@ public:
 			void				GetTitle(BString& title) const;
 			bool				GetMode(GhosttyMode mode) const;
 			bool				KittyKeyboardEnabled() const;
+			bool				KittyGraphicsEnabled() const;
+
+			// Kitty graphics: collect the placements visible on screen into
+			// `out` (at most `max`). Returns the number of placements.
+			// Reads from the render state, so call right after Update().
+			int32				ReadImagePlacements(
+									TerminalImagePlacement* out,
+									int32 max) const;
+
+			// Fetch the decoded pixels of one image. On success `pixels`
+			// points to the library-owned buffer (valid until the next
+			// terminal write) and `width`, `height`, `format` describe it.
+			// `format` is a GhosttyKittyGraphicsImageFormat value.
+			bool				ReadImagePixels(uint32_t imageID,
+									const uint8_t** pixels,
+									int32& width, int32& height,
+									int32& format,
+									uint64* generation) const;
 			int32				CursorStyle() const
 									{ return fCursorStyle; }
 
@@ -117,12 +138,14 @@ private:
 			GhosttyRenderState	fRenderState;
 			GhosttyRenderStateRowIterator fRowIterator;
 			GhosttyRenderStateRowCells fRowCells;
+			mutable GhosttyRenderStateImageIterator fImageIterator;
 			GhosttyKeyEncoder	fKeyEncoder;
 			GhosttyKeyEvent		fKeyEvent;
 			mutable BLocker		fLocker;
 			Shell*				fShell;
 			TerminalBuffer*		fBuffer;
 			int32				fSyncedHistoryRows;
+			uint64				fLastPlacementsGeneration;
 			int32				fCursorStyle;
 };
 

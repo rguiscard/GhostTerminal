@@ -23,6 +23,29 @@ class TerminalCharClassifier;
 struct TerminalLine;
 
 
+// One image placement on the visible screen, as reported by the render
+// state's image iterator. Coordinates are in cells relative to the top-left
+// of the viewport (may be negative for placements partly outside).
+struct TerminalImagePlacement {
+	int32		imageID;
+	uint64		generation;
+	int32		layer;
+	int32		z;
+	int32		viewportCol;
+	int32		viewportRow;
+	int32		gridCols;
+	int32		gridRows;
+	int32		cellOffsetX;
+	int32		cellOffsetY;
+	int32		pixelWidth;
+	int32		pixelHeight;
+	int32		sourceX;
+	int32		sourceY;
+	int32		sourceWidth;
+	int32		sourceHeight;
+};
+
+
 struct TerminalBufferDirtyInfo {
 	int32	linesScrolled;			// number of lines added to the history
 	int32	dirtyTop;				// dirty line range
@@ -76,6 +99,10 @@ public:
 									{ return fAlternateScreenActive; }
 
 			TerminalBufferDirtyInfo& DirtyInfo()	{ return fDirtyInfo; }
+
+			const TerminalImagePlacement* Images() const
+									{ return fImages; }
+			int32				ImageCount() const	{ return fImageCount; }
 
 	virtual	status_t			ResizeTo(int32 width, int32 height);
 	virtual	status_t			ResizeTo(int32 width, int32 height,
@@ -151,6 +178,9 @@ public:
 			void				BridgeMarkDirty(int32 top, int32 bottom,
 									bool invalidateAll);
 			void				BridgeClearScreen();
+			void				BridgeSetImages(
+									const TerminalImagePlacement* placements,
+									int32 count);
 			void				BridgeAddHistoryLine(const TerminalCell* cells,
 									int32 length, bool softBreak);
 			void				BridgeDropHistoryLines(int32 count);
@@ -221,6 +251,10 @@ protected:
 
 			// listener/dirty region management
 			TerminalBufferDirtyInfo fDirtyInfo;
+
+			// image placements on the visible screen (owned)
+			TerminalImagePlacement* fImages;
+			int32				fImageCount;
 };
 
 
