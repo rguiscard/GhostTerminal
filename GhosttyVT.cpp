@@ -867,8 +867,9 @@ GhosttyVT::_ReadHyperlinkUri(int32 screenY, int32 column, BString& uri)
 
 size_t
 GhosttyVT::EncodeKey(GhosttyKey key, GhosttyMods mods,
-	GhosttyMods consumedMods, const char* utf8, size_t utf8Len,
-	uint32_t unshiftedCodepoint, uint8_t* buffer, size_t bufferLen)
+	GhosttyMods consumedMods, GhosttyKeyAction action, const char* utf8,
+	size_t utf8Len, uint32_t unshiftedCodepoint, uint8_t* buffer,
+	size_t bufferLen)
 {
 	if (fTerminal == NULL || fKeyEncoder == NULL || fKeyEvent == NULL)
 		return 0;
@@ -886,7 +887,7 @@ GhosttyVT::EncodeKey(GhosttyKey key, GhosttyMods mods,
 	ghostty_key_encoder_set(fKeyEncoder,
 		GHOSTTY_KEY_ENCODER_OPT_ALT_ESC_PREFIX, &altEscPrefix);
 
-	ghostty_key_event_set_action(fKeyEvent, GHOSTTY_KEY_ACTION_PRESS);
+	ghostty_key_event_set_action(fKeyEvent, action);
 	ghostty_key_event_set_key(fKeyEvent, key);
 	ghostty_key_event_set_mods(fKeyEvent, mods);
 	ghostty_key_event_set_consumed_mods(fKeyEvent, consumedMods);

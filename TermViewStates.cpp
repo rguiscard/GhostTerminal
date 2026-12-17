@@ -469,11 +469,16 @@ TermView::DefaultState::KeyDown(const char* bytes, int32 numBytes)
 		consumedMods |= GHOSTTY_MODS_SHIFT;
 	}
 
+	int32 repeat = 1;
+	currentMessage->FindInt32("be:key_repeat", &repeat);
+	GhosttyKeyAction action = repeat > 1
+		? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS;
+
 	uint8_t encoded[64];
 	size_t encodedLen = 0;
 	if (ghostty != NULL) {
 		encodedLen = ghostty->EncodeKey(ghosttyKey,
-			_HaikuModsToGhosttyMods(mod), consumedMods,
+			_HaikuModsToGhosttyMods(mod), consumedMods, action,
 			utf8, utf8Len, unshifted, encoded, sizeof(encoded));
 	}
 

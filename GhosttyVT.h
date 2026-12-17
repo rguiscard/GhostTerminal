@@ -88,6 +88,7 @@ public:
 			// key produces no output.
 			size_t				EncodeKey(GhosttyKey key, GhosttyMods mods,
 									GhosttyMods consumedMods,
+									GhosttyKeyAction action,
 									const char* utf8, size_t utf8Len,
 									uint32_t unshiftedCodepoint,
 									uint8_t* buffer, size_t bufferLen);
