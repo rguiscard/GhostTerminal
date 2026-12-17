@@ -105,7 +105,7 @@ ThemeWindow::_SaveAs()
 
 	BPath path;
 	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) == B_OK) {
-		path.Append("Terminal/Themes");
+		path.Append("GhostTerminal/Themes");
 		create_directory(path.Path(), 0755);
 		fSavePanel->SetPanelDirectory(path.Path());
 	}

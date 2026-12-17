@@ -589,7 +589,7 @@ TermWindow::_GetWindowPositionFile(BFile* file, uint32 openMode)
 	if (status != B_OK)
 		return status;
 
-	status = path.Append("Terminal");
+	status = path.Append("GhostTerminal");
 	if (status != B_OK)
 		return status;
 

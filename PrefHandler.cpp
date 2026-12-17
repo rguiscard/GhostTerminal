@@ -198,7 +198,7 @@ PrefHandler::GetDefaultPath(BPath& path)
 	if (status != B_OK)
 		return status;
 
-	status = path.Append("Terminal");
+	status = path.Append("GhostTerminal");
 	if (status != B_OK)
 		return status;
 
@@ -278,11 +278,11 @@ PrefHandler::LoadThemes()
 	BStringList paths;
 
 	if (BPathFinder::FindPaths(B_FIND_PATH_DATA_DIRECTORY,
-			"Terminal/Themes/", B_FIND_PATH_EXISTING_ONLY, paths) == B_OK)
+			"GhostTerminal/Themes/", B_FIND_PATH_EXISTING_ONLY, paths) == B_OK)
 		paths.DoForEach(PrefHandler::_LoadThemesFromDirectory);
 
 	if (BPathFinder::FindPaths(B_FIND_PATH_SETTINGS_DIRECTORY,
-			"Terminal/Themes/", B_FIND_PATH_EXISTING_ONLY, paths) == B_OK)
+			"GhostTerminal/Themes/", B_FIND_PATH_EXISTING_ONLY, paths) == B_OK)
 		paths.DoForEach(PrefHandler::_LoadThemesFromDirectory);
 
 	gColorSchemes->SortItems(SortByName);

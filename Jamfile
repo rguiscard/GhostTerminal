@@ -46,7 +46,7 @@ Application Terminal :
 ;
 
 DoCatalogs Terminal :
-	x-vnd.Haiku-Terminal
+	x-vnd.GhostTerminal
 	:
 	AppearPrefView.cpp
 	Arguments.cpp
