@@ -18,6 +18,7 @@
 
 
 class ActiveProcessInfo;
+class GhosttyVT;
 class ShellParameters;
 // TODO: Maybe merge TermParse and Shell classes ?
 class TerminalBuffer;
@@ -70,6 +71,7 @@ private:
 			int					fFd;
 			pid_t				fProcessID;
 			TermParse*			fTermParse;
+			GhosttyVT*			fGhostty;
 			bool				fAttached;
 };
 

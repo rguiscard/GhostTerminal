@@ -41,6 +41,7 @@ SRCS = \
 	BasicTerminalBuffer.cpp \
 	Colors.cpp \
 	FindWindow.cpp \
+	GhosttyVT.cpp \
 	Globals.cpp \
 	HistoryBuffer.cpp \
 	HyperLink.cpp \
@@ -67,8 +68,7 @@ SRCS = \
 	ThemeView.cpp \
 	ThemeWindow.cpp \
 	TitlePlaceholderMapper.cpp \
-	VTKeyTbl.c \
-	VTPrsTbl.c
+	VTKeyTbl.c
 
 #	Specify the resource definition files to use. Full or relative paths can be
 #	used.

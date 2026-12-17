@@ -46,6 +46,7 @@
 #include "ActiveProcessInfo.h"
 #include "ShellParameters.h"
 #include "TermConst.h"
+#include "GhosttyVT.h"
 #include "TermParse.h"
 #include "TerminalBuffer.h"
 
@@ -98,6 +99,7 @@ Shell::Shell()
 	fFd(-1),
 	fProcessID(-1),
 	fTermParse(NULL),
+	fGhostty(NULL),
 	fAttached(false)
 {
 }
@@ -134,6 +136,8 @@ Shell::Close()
 {
 	delete fTermParse;
 	fTermParse = NULL;
+	delete fGhostty;
+	fGhostty = NULL;
 
 	if (fFd >= 0) {
 		close(fFd);
@@ -268,9 +272,31 @@ Shell::AttachBuffer(TerminalBuffer *buffer)
 	if (fAttached)
 		return B_ERROR;
 
+	if (buffer == NULL || fTermParse == NULL)
+		return B_BAD_VALUE;
+
+	fGhostty = new (std::nothrow) GhosttyVT;
+	if (fGhostty == NULL)
+		return B_NO_MEMORY;
+
+	status_t status = fGhostty->Init(buffer->Width(), buffer->Height(),
+		buffer->HistoryCapacity(), this, buffer);
+	if (status != B_OK) {
+		delete fGhostty;
+		fGhostty = NULL;
+		return status;
+	}
+
+	status = fTermParse->StartThreads(fGhostty, buffer);
+	if (status != B_OK) {
+		delete fGhostty;
+		fGhostty = NULL;
+		return status;
+	}
+
 	fAttached = true;
 
-	return fTermParse->StartThreads(buffer);
+	return B_OK;
 }
 
 
@@ -281,6 +307,9 @@ Shell::DetachBuffer()
 		fTermParse->StopThreads();
 		fAttached = false;
 	}
+
+	delete fGhostty;
+	fGhostty = NULL;
 }
 
 
