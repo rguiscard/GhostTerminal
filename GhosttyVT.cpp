@@ -8,6 +8,7 @@
 
 #include "GhosttyVT.h"
 
+#include <algorithm>
 #include <limits.h>
 #include <new>
 #include <stdio.h>
@@ -598,8 +599,30 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 		dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
 	}
 
-	if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE)
+	if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE) {
+		// The cursor can move (e.g. arrow keys) without any row becoming
+		// dirty. Read it anyway and invalidate the affected rows.
+		uint16_t cursorX = 0;
+		uint16_t cursorY = 0;
+		GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(
+			GhosttyRenderStateCursor);
+		if (ghostty_render_state_get(fRenderState,
+				GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor) == GHOSTTY_SUCCESS
+			&& cursor.viewport_has_value) {
+			cursorX = cursor.viewport_x;
+			cursorY = cursor.viewport_y;
+		}
+
+		TermPos oldCursor = buffer->Cursor();
+		if (oldCursor.x != cursorX || oldCursor.y != cursorY) {
+			buffer->BridgeSetCursor(cursorX, cursorY);
+			int32 top = std::min((int32)oldCursor.y, (int32)cursorY);
+			int32 bottom = std::max((int32)oldCursor.y, (int32)cursorY);
+			buffer->BridgeMarkDirty(top, bottom, false);
+		}
+		ghostty_render_state_clean(fRenderState);
 		return;
+	}
 
 	uint16_t cols = 0;
 	uint16_t rows = 0;
@@ -707,6 +730,7 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 			fCursorStyle = BLOCK_CURSOR;
 			break;
 	}
+	TermPos oldCursor = buffer->Cursor();
 	buffer->BridgeSetCursor(cursorX, cursorY);
 
 	_SyncHistory(buffer);
@@ -720,6 +744,17 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 		placementCount = ReadImagePlacements(placements, kMaxPlacements);
 	}
 	buffer->BridgeSetImages(placements, placementCount);
+
+	// The cursor may have moved to a row that wasn't dirty; include the old
+	// and new cursor rows so it is redrawn there.
+	if (oldCursor.y < dirtyTop)
+		dirtyTop = oldCursor.y;
+	if (oldCursor.y > dirtyBottom)
+		dirtyBottom = oldCursor.y;
+	if ((int32)cursorY < dirtyTop)
+		dirtyTop = (int32)cursorY;
+	if ((int32)cursorY > dirtyBottom)
+		dirtyBottom = (int32)cursorY;
 
 	// Mark dirty lines for TermView to redraw.
 	if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL) {
