@@ -83,6 +83,9 @@ private:
 			void				_SyncModes(TerminalBuffer* buffer);
 			void				_ConvertStyle(const GhosttyStyle& style,
 									Attributes& attributes) const;
+			void				_SyncHistory(TerminalBuffer* buffer);
+			bool				_ReadHistoryRow(int32 historyY,
+									TerminalCell* cells, int32& length);
 
 private:
 			GhosttyTerminal		fTerminal;
@@ -92,6 +95,7 @@ private:
 			BLocker				fLocker;
 			Shell*				fShell;
 			TerminalBuffer*		fBuffer;
+			int32				fSyncedHistoryRows;
 };
 
 

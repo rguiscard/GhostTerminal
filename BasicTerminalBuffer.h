@@ -204,6 +204,11 @@ public:
 			void				BridgeMarkDirty(int32 top, int32 bottom,
 									bool invalidateAll);
 			void				BridgeClearScreen();
+			void				BridgeAddHistoryLine(const TerminalCell* cells,
+									int32 length, bool softBreak);
+			void				BridgeDropHistoryLines(int32 count);
+			int32				BridgeHistorySize() const;
+			int32				BridgeHistoryCapacity() const;
 
 protected:
 	virtual	void				NotifyListener();

@@ -2042,3 +2042,48 @@ BasicTerminalBuffer::BridgeClearScreen()
 {
 	_ClearLines(0, fHeight - 1);
 }
+
+
+void
+BasicTerminalBuffer::BridgeAddHistoryLine(const TerminalCell* cells,
+	int32 length, bool softBreak)
+{
+	if (fHistory == NULL)
+		return;
+
+	if (length < 0)
+		length = 0;
+	if (length > fWidth)
+		length = fWidth;
+
+	TerminalLine* line = ALLOC_LINE_ON_STACK(fWidth);
+	line->length = (uint16)length;
+	line->softBreak = softBreak;
+
+	for (int32 i = 0; i < length; i++)
+		line->cells[i] = cells[i];
+
+	fHistory->AddLine(line);
+}
+
+
+void
+BasicTerminalBuffer::BridgeDropHistoryLines(int32 count)
+{
+	if (fHistory != NULL)
+		fHistory->DropLines(count);
+}
+
+
+int32
+BasicTerminalBuffer::BridgeHistorySize() const
+{
+	return fHistory != NULL ? fHistory->Size() : 0;
+}
+
+
+int32
+BasicTerminalBuffer::BridgeHistoryCapacity() const
+{
+	return fHistory != NULL ? fHistory->Capacity() : 0;
+}

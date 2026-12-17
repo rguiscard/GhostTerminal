@@ -58,7 +58,8 @@ GhosttyVT::GhosttyVT()
 	fRowCells(NULL),
 	fLocker("GhosttyVT"),
 	fShell(NULL),
-	fBuffer(NULL)
+	fBuffer(NULL),
+	fSyncedHistoryRows(0)
 {
 }
 
@@ -138,6 +139,8 @@ GhosttyVT::Free()
 		ghostty_terminal_free(fTerminal);
 		fTerminal = NULL;
 	}
+
+	fSyncedHistoryRows = 0;
 }
 
 
@@ -460,6 +463,8 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 	}
 	buffer->BridgeSetCursor(cursorX, cursorY);
 
+	_SyncHistory(buffer);
+
 	// Mark dirty lines for TermView to redraw.
 	if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL) {
 		buffer->BridgeMarkDirty(0, rows - 1, true);
@@ -646,4 +651,134 @@ GhosttyVT::_ConvertStyle(const GhosttyStyle& style,
 		default:
 			break;
 	}
+}
+
+
+void
+GhosttyVT::_SyncHistory(TerminalBuffer* buffer)
+{
+	if (fTerminal == NULL || buffer == NULL)
+		return;
+
+	int32 ghosttyHistory = ScrollbackRows();
+	int32 capacity = buffer->BridgeHistoryCapacity();
+
+	// The buffer can hold at most `capacity` history lines, so compare
+	// against what it is expected to hold for the rows we have mirrored.
+	int32 expectedInBuffer = min_c(fSyncedHistoryRows, capacity);
+	if (buffer->BridgeHistorySize() != expectedInBuffer) {
+		// The buffer's history doesn't match what we mirrored (e.g. it was
+		// cleared or trimmed) -- rebuild from scratch.
+		buffer->BridgeDropHistoryLines(buffer->BridgeHistorySize());
+		fSyncedHistoryRows = 0;
+	}
+
+	if (ghosttyHistory < fSyncedHistoryRows) {
+		// History was trimmed by Ghostty; drop everything and re-sync.
+		buffer->BridgeDropHistoryLines(buffer->BridgeHistorySize());
+		fSyncedHistoryRows = 0;
+	}
+
+	if (ghosttyHistory <= fSyncedHistoryRows) {
+		fSyncedHistoryRows = ghosttyHistory;
+		return;
+	}
+
+	// Ghostty history is indexed from the oldest (y = 0) to the newest
+	// (y = ghosttyHistory - 1). AddLine() pushes the most recent line to
+	// history index 0, so feed the new lines oldest-first.
+	Lock();
+	int32 cols = Columns();
+	TerminalCell* cells = new(std::nothrow) TerminalCell[cols];
+	if (cells == NULL) {
+		Unlock();
+		return;
+	}
+
+	for (int32 y = fSyncedHistoryRows; y < ghosttyHistory; y++) {
+		int32 length = 0;
+		if (_ReadHistoryRow(y, cells, length))
+			buffer->BridgeAddHistoryLine(cells, length, false);
+	}
+	Unlock();
+
+	delete[] cells;
+
+	fSyncedHistoryRows = ghosttyHistory;
+}
+
+
+bool
+GhosttyVT::_ReadHistoryRow(int32 historyY, TerminalCell* cells, int32& length)
+{
+	if (fTerminal == NULL || cells == NULL)
+		return false;
+
+	int32 cols = Columns();
+	length = 0;
+
+	for (int32 x = 0; x < cols; x++) {
+		GhosttyPoint point;
+		point.tag = GHOSTTY_POINT_TAG_HISTORY;
+		point.value.coordinate.x = (uint16_t)x;
+		point.value.coordinate.y = (uint32_t)historyY;
+
+		GhosttyGridRef ref = { NULL, 0, 0 };
+		if (ghostty_terminal_grid_ref(fTerminal, point, &ref)
+				!= GHOSTTY_SUCCESS) {
+			break;
+		}
+
+		GhosttyStyle style;
+		memset(&style, 0, sizeof(style));
+		if (ghostty_grid_ref_style(&ref, &style) != GHOSTTY_SUCCESS)
+			memset(&style, 0, sizeof(style));
+
+		GhosttyCell rawCell = 0;
+		ghostty_grid_ref_cell(&ref, &rawCell);
+		GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+		ghostty_cell_get(rawCell, GHOSTTY_CELL_DATA_WIDE, &wide);
+
+		uint32_t codepoints[8];
+		size_t written = 0;
+		ghostty_grid_ref_graphemes(&ref, codepoints, 8, &written);
+
+		TerminalCell& cell = cells[x];
+		cell.character = kNonCharacter;
+		cell.attributes = Attributes();
+		_ConvertStyle(style, cell.attributes);
+
+		if (written > 0 && codepoints[0] != 0) {
+			char utf8[4];
+			int32 bytes = 0;
+			uint32 cp = codepoints[0];
+			if (cp < 0x80) {
+				utf8[0] = (char)cp;
+				bytes = 1;
+			} else if (cp < 0x800) {
+				utf8[0] = (char)(0xC0 | (cp >> 6));
+				utf8[1] = (char)(0x80 | (cp & 0x3F));
+				bytes = 2;
+			} else if (cp < 0x10000) {
+				utf8[0] = (char)(0xE0 | (cp >> 12));
+				utf8[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+				utf8[2] = (char)(0x80 | (cp & 0x3F));
+				bytes = 3;
+			} else {
+				utf8[0] = (char)(0xF0 | (cp >> 18));
+				utf8[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+				utf8[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+				utf8[3] = (char)(0x80 | (cp & 0x3F));
+				bytes = 4;
+			}
+			cell.character = UTF8Char(utf8, bytes);
+		}
+
+		if (wide == GHOSTTY_CELL_WIDE_WIDE)
+			cell.attributes.state |= A_WIDTH;
+
+		length = x + 1;
+	}
+
+	return length > 0;
 }
