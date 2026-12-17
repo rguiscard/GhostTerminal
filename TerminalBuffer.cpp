@@ -16,6 +16,7 @@
 #include <Message.h>
 
 #include "Colors.h"
+#include "GhosttyVT.h"
 #include "TermApp.h"
 #include "TermConst.h"
 
@@ -37,7 +38,8 @@ TerminalBuffer::TerminalBuffer()
 	fCursorStyle(BLOCK_CURSOR),
 	fMouseMode(MOUSE_MODE_OFF),
 	fMouseProtocol(MOUSE_PROTOCOL_X10),
-	fNextOSCRef(1)
+	fNextOSCRef(1),
+	fGhostty(NULL)
 {
 }
 
@@ -97,6 +99,13 @@ TerminalBuffer::UnsetListener()
 }
 
 
+void
+TerminalBuffer::SetGhosttyVT(GhosttyVT* ghostty)
+{
+	fGhostty = ghostty;
+}
+
+
 int
 TerminalBuffer::Encoding() const
 {
@@ -107,7 +116,33 @@ TerminalBuffer::Encoding() const
 bool
 TerminalBuffer::IsMode(uint32 mode) const
 {
-	return (fMode & mode) != 0;
+	// Preference bits always live in fMode (they are set by the view, not
+	// by the terminal).
+	uint32 prefBits = mode & (MODE_INTERPRET_META_KEY
+		| MODE_META_KEY_SENDS_ESCAPE);
+	if ((fMode & prefBits) != 0)
+		return true;
+
+	if (fGhostty == NULL)
+		return (fMode & mode) != 0;
+
+	bool result = false;
+	if ((mode & MODE_BRACKETED_PASTE) != 0)
+		result = result || fGhostty->GetMode(GHOSTTY_MODE_BRACKETED_PASTE);
+	if ((mode & MODE_CURSOR_BLINKING) != 0)
+		result = result || (fMode & MODE_CURSOR_BLINKING) != 0
+			|| fGhostty->GetMode(GHOSTTY_MODE_CURSOR_BLINKING);
+	if ((mode & MODE_CURSOR_HIDDEN) != 0)
+		result = result || !fGhostty->GetMode(GHOSTTY_MODE_CURSOR_VISIBLE);
+	if ((mode & MODE_APPLICATION_CURSOR_KEYS) != 0)
+		result = result || fGhostty->GetMode(GHOSTTY_MODE_CURSOR_KEYS);
+	if ((mode & MODE_LINEFEED_NEWLINE) != 0)
+		result = result || fGhostty->GetMode(GHOSTTY_MODE_LINEFEED);
+	if ((mode & MODE_ALTERNATE_SCROLL) != 0)
+		result = result || (fMode & MODE_ALTERNATE_SCROLL) != 0
+			|| fGhostty->GetMode(GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL);
+
+	return result;
 }
 
 
@@ -143,10 +178,76 @@ TerminalBuffer::SetMouseMode(MouseMode mouseMode)
 }
 
 
+bool
+TerminalBuffer::IsMouseMode(MouseMode mouseMode) const
+{
+	if (fGhostty == NULL)
+		return mouseMode == fMouseMode;
+
+	switch (mouseMode) {
+		case MOUSE_MODE_OFF:
+			return !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_X10)
+				&& !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_NORMAL)
+				&& !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_BUTTON)
+				&& !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_ANY);
+		case MOUSE_MODE_X10:
+			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_X10);
+		case MOUSE_MODE_NORMAL:
+			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_NORMAL);
+		case MOUSE_MODE_BUTTON_EVENT:
+			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_BUTTON);
+		case MOUSE_MODE_ANY_EVENT:
+			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_ANY);
+		default:
+			return false;
+	}
+}
+
+
 void
 TerminalBuffer::SetMouseProtocol(MouseProtocol mouseProtocol)
 {
 	fMouseProtocol = mouseProtocol;
+}
+
+
+bool
+TerminalBuffer::IsMouseProtocol(MouseProtocol mouseProtocol) const
+{
+	if (fGhostty == NULL)
+		return mouseProtocol == fMouseProtocol;
+
+	switch (mouseProtocol) {
+		case MOUSE_PROTOCOL_X10:
+			return !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_FORMAT_UTF8)
+				&& !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_FORMAT_SGR);
+		case MOUSE_PROTOCOL_UTF8:
+			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_FORMAT_UTF8);
+		case MOUSE_PROTOCOL_SGR:
+			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_FORMAT_SGR);
+		default:
+			return false;
+	}
+}
+
+
+bool
+TerminalBuffer::IsAlternateScreenActive() const
+{
+	if (fGhostty != NULL)
+		return fGhostty->IsAlternateScreenActive();
+
+	return BasicTerminalBuffer::IsAlternateScreenActive();
+}
+
+
+bool
+TerminalBuffer::IsScreenReverseVideoMode()
+{
+	if (fGhostty != NULL)
+		return fGhostty->GetMode(GHOSTTY_MODE_REVERSE_COLORS);
+
+	return BasicTerminalBuffer::IsScreenReverseVideoMode();
 }
 
 
@@ -218,6 +319,16 @@ void
 TerminalBuffer::SetCursorStyle(int32 style)
 {
 	fCursorStyle = style;
+}
+
+
+int32
+TerminalBuffer::CursorStyle() const
+{
+	if (fGhostty != NULL)
+		return fGhostty->CursorStyle();
+
+	return fCursorStyle;
 }
 
 

@@ -1050,8 +1050,18 @@ TermView::_AttachShell(Shell *shell, const ShellParameters& shellParameters)
 	fShell = shell;
 
 	status_t result = fShell->AttachBuffer(TextBuffer());
-	if (result == B_OK)
+	if (result == B_OK) {
 		_PushColorsToGhostty();
+		if (fShell->Ghostty() != NULL) {
+			int32 cursorStyle = PrefHandler::Default() == NULL
+				? BLOCK_CURSOR
+				: PrefHandler::Default()->getCursor(PREF_CURSOR_STYLE);
+			bool blinking = PrefHandler::Default() == NULL
+				? false
+				: PrefHandler::Default()->getBool(PREF_BLINK_CURSOR);
+			fShell->Ghostty()->SetCursorStyle(cursorStyle, blinking);
+		}
+	}
 
 	return result;
 }

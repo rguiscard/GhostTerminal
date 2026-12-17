@@ -59,7 +59,8 @@ GhosttyVT::GhosttyVT()
 	fLocker("GhosttyVT"),
 	fShell(NULL),
 	fBuffer(NULL),
-	fSyncedHistoryRows(0)
+	fSyncedHistoryRows(0),
+	fCursorStyle(BLOCK_CURSOR)
 {
 }
 
@@ -285,6 +286,24 @@ GhosttyVT::IsAlternateScreenActive() const
 }
 
 
+bool
+GhosttyVT::GetMode(GhosttyMode mode) const
+{
+	if (fTerminal == NULL)
+		return false;
+
+	fLocker.Lock();
+	GhosttyTerminalModeConfig config;
+	config.mode = mode;
+	config.value = false;
+	bool result = ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
+		&config) == GHOSTTY_SUCCESS && config.value;
+	fLocker.Unlock();
+
+	return result;
+}
+
+
 void
 GhosttyVT::GetTitle(BString& title) const
 {
@@ -376,7 +395,6 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 		&rows);
 
 	buffer->BridgeSetAlternateScreen(IsAlternateScreenActive());
-	_SyncModes(buffer);
 
 	// Populate the row iterator for this frame.
 	ghostty_render_state_get(fRenderState,
@@ -461,6 +479,20 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 		cursorX = cursor.viewport_x;
 		cursorY = cursor.viewport_y;
 	}
+
+	switch (cursor.visual_style) {
+		case GHOSTTY_CURSOR_STYLE_UNDERLINE:
+			fCursorStyle = UNDERLINE_CURSOR;
+			break;
+		case GHOSTTY_CURSOR_STYLE_BAR:
+			fCursorStyle = IBEAM_CURSOR;
+			break;
+		case GHOSTTY_CURSOR_STYLE_BLOCK:
+		case GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW:
+		default:
+			fCursorStyle = BLOCK_CURSOR;
+			break;
+	}
 	buffer->BridgeSetCursor(cursorX, cursorY);
 
 	_SyncHistory(buffer);
@@ -473,107 +505,6 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 	}
 
 	ghostty_render_state_clean(fRenderState);
-}
-
-
-void
-GhosttyVT::_SyncModes(TerminalBuffer* buffer)
-{
-	if (fTerminal == NULL || buffer == NULL)
-		return;
-
-	struct ModeMap {
-		GhosttyMode mode;
-		uint32 flag;
-		bool reset;	// true: flag means "mode disabled"
-	};
-
-	static const ModeMap kModeMap[] = {
-		{ GHOSTTY_MODE_CURSOR_VISIBLE,		MODE_CURSOR_HIDDEN, true },
-		{ GHOSTTY_MODE_CURSOR_BLINKING,		MODE_CURSOR_BLINKING, false },
-		{ GHOSTTY_MODE_BRACKETED_PASTE,		MODE_BRACKETED_PASTE, false },
-		{ GHOSTTY_MODE_CURSOR_KEYS,			MODE_APPLICATION_CURSOR_KEYS, false },
-		{ GHOSTTY_MODE_LINEFEED,			MODE_LINEFEED_NEWLINE, false },
-		{ GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL,
-											MODE_ALTERNATE_SCROLL, false },
-	};
-
-	for (size_t i = 0; i < sizeof(kModeMap) / sizeof(kModeMap[0]); i++) {
-		GhosttyTerminalModeConfig config;
-		config.mode = kModeMap[i].mode;
-		config.value = false;
-		if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
-				&config) != GHOSTTY_SUCCESS) {
-			continue;
-		}
-
-		bool enabled = kModeMap[i].reset ? !config.value : config.value;
-		if (enabled)
-			buffer->SetMode(kModeMap[i].flag);
-		else
-			buffer->ResetMode(kModeMap[i].flag);
-	}
-
-	// Reverse video mode is not one of the MODE_* flags; it lives on the
-	// buffer directly.
-	GhosttyTerminalModeConfig reverseConfig;
-	reverseConfig.mode = GHOSTTY_MODE_REVERSE_COLORS;
-	reverseConfig.value = false;
-	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
-			&reverseConfig) == GHOSTTY_SUCCESS) {
-		buffer->SetScreenReverseVideoMode(reverseConfig.value);
-	}
-
-	// Mouse mode / protocol
-	bool mouseTracking = false;
-	ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
-		&mouseTracking);
-
-	MouseMode mouseMode = MOUSE_MODE_OFF;
-	GhosttyTerminalModeConfig config;
-	config.mode = GHOSTTY_MODE_MOUSE_EVENT_X10;
-	config.value = false;
-	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
-			&config) == GHOSTTY_SUCCESS && config.value) {
-		mouseMode = MOUSE_MODE_X10;
-	}
-	config.mode = GHOSTTY_MODE_MOUSE_EVENT_NORMAL;
-	config.value = false;
-	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
-			&config) == GHOSTTY_SUCCESS && config.value) {
-		mouseMode = MOUSE_MODE_NORMAL;
-	}
-	config.mode = GHOSTTY_MODE_MOUSE_EVENT_BUTTON;
-	config.value = false;
-	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
-			&config) == GHOSTTY_SUCCESS && config.value) {
-		mouseMode = MOUSE_MODE_BUTTON_EVENT;
-	}
-	config.mode = GHOSTTY_MODE_MOUSE_EVENT_ANY;
-	config.value = false;
-	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
-			&config) == GHOSTTY_SUCCESS && config.value) {
-		mouseMode = MOUSE_MODE_ANY_EVENT;
-	}
-	if (!mouseTracking && mouseMode == MOUSE_MODE_OFF)
-		buffer->SetMouseMode(MOUSE_MODE_OFF);
-	else
-		buffer->SetMouseMode(mouseMode);
-
-	MouseProtocol protocol = MOUSE_PROTOCOL_X10;
-	config.mode = GHOSTTY_MODE_MOUSE_FORMAT_UTF8;
-	config.value = false;
-	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
-			&config) == GHOSTTY_SUCCESS && config.value) {
-		protocol = MOUSE_PROTOCOL_UTF8;
-	}
-	config.mode = GHOSTTY_MODE_MOUSE_FORMAT_SGR;
-	config.value = false;
-	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
-			&config) == GHOSTTY_SUCCESS && config.value) {
-		protocol = MOUSE_PROTOCOL_SGR;
-	}
-	buffer->SetMouseProtocol(protocol);
 }
 
 

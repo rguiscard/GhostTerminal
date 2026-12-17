@@ -22,6 +22,7 @@
 #include "HyperLink.h"
 
 
+class GhosttyVT;
 class TerminalBuffer : public BasicTerminalBuffer, public BLocker {
 public:
 								TerminalBuffer();
@@ -33,6 +34,11 @@ public:
 			void				SetListener(BMessenger listener);
 			void				UnsetListener();
 
+			// The libghostty-vt terminal backing this buffer. When set,
+			// mode/cursor/alternate-screen/reverse-video queries are
+			// answered from Ghostty directly instead of local copies.
+			void				SetGhosttyVT(GhosttyVT* ghostty);
+
 			int					Encoding() const;
 			void				SetEncoding(int encoding);
 
@@ -43,16 +49,15 @@ public:
 									int32 count = 1, bool dynamic = false);
 			void				GetColor(uint8 index);
 			void				SetCursorStyle(int32 style);
-			int32				CursorStyle() const { return fCursorStyle; };
+			int32				CursorStyle() const;
 			void				SetPaletteColor(uint8 index, rgb_color color);
 			inline const rgb_color*
 								Palette() const { return fColorsPalette; }
 
 			void				SetMouseMode(MouseMode mouseMode);
-			bool				IsMouseMode(MouseMode mouseMode) { return mouseMode == fMouseMode; };
+			bool				IsMouseMode(MouseMode mouseMode) const;
 			void				SetMouseProtocol(MouseProtocol mouseProtocol);
-			bool				IsMouseProtocol(MouseProtocol mouseProtocol) {
-									return mouseProtocol == fMouseProtocol; };
+			bool				IsMouseProtocol(MouseProtocol mouseProtocol) const;
 
 			void				NotifyQuit(int32 reason);
 			void				NotifyBufferChanged();
@@ -67,6 +72,9 @@ public:
 			bool				IsMode(uint32 mode) const;
 			void				SetMode(uint32 mode);
 			void				ResetMode(uint32 mode);
+
+			bool				IsAlternateScreenActive() const;
+			bool				IsScreenReverseVideoMode();
 
 			uint32				PutHyperLink(const char* id, BString& uri);
 			bool				GetHyperLink(uint32 ref, HyperLink& _link);
@@ -94,6 +102,7 @@ private:
 			int					fCursorStyle;
 			int					fMouseMode;
 			int					fMouseProtocol;
+			GhosttyVT*			fGhostty;
 
 			typedef HashMap<HashKey32<int32>, HyperLink*> HyperLinkRefMap;
 			HyperLinkRefMap		fHyperLinkForRef;

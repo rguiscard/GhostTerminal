@@ -100,6 +100,7 @@ Shell::Shell()
 	fProcessID(-1),
 	fTermParse(NULL),
 	fGhostty(NULL),
+	fBuffer(NULL),
 	fAttached(false)
 {
 }
@@ -294,6 +295,8 @@ Shell::AttachBuffer(TerminalBuffer *buffer)
 		return status;
 	}
 
+	buffer->SetGhosttyVT(fGhostty);
+	fBuffer = buffer;
 	fAttached = true;
 
 	return B_OK;
@@ -306,6 +309,11 @@ Shell::DetachBuffer()
 	if (fAttached) {
 		fTermParse->StopThreads();
 		fAttached = false;
+	}
+
+	if (fBuffer != NULL) {
+		fBuffer->SetGhosttyVT(NULL);
+		fBuffer = NULL;
 	}
 
 	delete fGhostty;

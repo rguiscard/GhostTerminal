@@ -75,6 +75,7 @@ private:
 			pid_t				fProcessID;
 			TermParse*			fTermParse;
 			GhosttyVT*			fGhostty;
+			TerminalBuffer*		fBuffer;
 			bool				fAttached;
 };
 

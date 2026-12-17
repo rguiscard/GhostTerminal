@@ -68,6 +68,9 @@ public:
 			int					ScrollbackRows() const;
 			bool				IsAlternateScreenActive() const;
 			void				GetTitle(BString& title) const;
+			bool				GetMode(GhosttyMode mode) const;
+			int32				CursorStyle() const
+									{ return fCursorStyle; }
 
 			// Locking
 			void				Lock();
@@ -80,7 +83,6 @@ public:
 
 private:
 			void				_InstallCallbacks();
-			void				_SyncModes(TerminalBuffer* buffer);
 			void				_ConvertStyle(const GhosttyStyle& style,
 									Attributes& attributes) const;
 			void				_SyncHistory(TerminalBuffer* buffer);
@@ -92,10 +94,11 @@ private:
 			GhosttyRenderState	fRenderState;
 			GhosttyRenderStateRowIterator fRowIterator;
 			GhosttyRenderStateRowCells fRowCells;
-			BLocker				fLocker;
+			mutable BLocker		fLocker;
 			Shell*				fShell;
 			TerminalBuffer*		fBuffer;
 			int32				fSyncedHistoryRows;
+			int32				fCursorStyle;
 };
 
 
