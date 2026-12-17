@@ -24,10 +24,9 @@ struct Attributes {
 	uint32 background;
 	uint32 underline;
 	int underlineStyle;
-	uint32 hyperlink;
 
-	Attributes() : state(0), foreground(0), background(0), underline(0), underlineStyle(0),
-		hyperlink(0) {}
+	Attributes() : state(0), foreground(0), background(0), underline(0), underlineStyle(0)
+		{}
 
 	inline void Reset()
 	{
@@ -99,11 +98,6 @@ struct Attributes {
 		state |= UNDERLINE;
 	}
 
-	inline void SetHyperlink(uint32 id)
-	{
-		hyperlink = id;
-	}
-
 	inline void UnsetForeground()
 	{
 		state &= ~FORESET;
@@ -172,12 +166,6 @@ struct Attributes {
 		return underlineStyle;
 	}
 
-	inline uint32
-	Hyperlink() const
-	{
-		return hyperlink;
-	}
-
 	inline Attributes&
 	operator&=(uint32 value) { state &= value; return *this; }
 
@@ -197,8 +185,7 @@ struct Attributes {
 			&& foreground == other.foreground
 			&& background == other.background
 			&& underline == other.underline
-			&& underlineStyle == other.underlineStyle
-			&& hyperlink == other.hyperlink;
+			&& underlineStyle == other.underlineStyle;
 	}
 
 	inline bool
@@ -208,8 +195,7 @@ struct Attributes {
 			|| foreground != other.foreground
 			|| background != other.background
 			|| underline != other.underline
-			|| underlineStyle != other.underlineStyle
-			|| hyperlink != other.hyperlink;
+			|| underlineStyle != other.underlineStyle;
 	}
 };
 
@@ -224,8 +210,7 @@ struct TerminalCell {
 		return (attributes.state & CHAR_ATTRIBUTES)
 				!= (other.state & CHAR_ATTRIBUTES)
 			|| attributes.foreground != other.foreground
-			|| attributes.background != other.background
-			|| attributes.hyperlink != other.hyperlink;
+			|| attributes.background != other.background;
 	}
 };
 

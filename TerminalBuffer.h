@@ -15,11 +15,7 @@
 #include <Locker.h>
 #include <Messenger.h>
 
-#include <HashMap.h>
-#include <HashString.h>
-
 #include "BasicTerminalBuffer.h"
-#include "HyperLink.h"
 
 
 class GhosttyVT;
@@ -49,9 +45,7 @@ public:
 			inline const rgb_color*
 								Palette() const { return fColorsPalette; }
 
-			void				SetMouseMode(MouseMode mouseMode);
 			bool				IsMouseMode(MouseMode mouseMode) const;
-			void				SetMouseProtocol(MouseProtocol mouseProtocol);
 			bool				IsMouseProtocol(MouseProtocol mouseProtocol) const;
 
 			void				NotifyQuit(int32 reason);
@@ -68,9 +62,6 @@ public:
 			bool				IsAlternateScreenActive() const;
 			bool				IsScreenReverseVideoMode();
 
-			uint32				PutHyperLink(const char* id, BString& uri);
-			bool				GetHyperLink(uint32 ref, HyperLink& _link);
-
 protected:
 	virtual	void				NotifyListener();
 
@@ -85,15 +76,7 @@ private:
 
 			uint32				fMode;
 			int					fCursorStyle;
-			int					fMouseMode;
-			int					fMouseProtocol;
 			GhosttyVT*			fGhostty;
-
-			typedef HashMap<HashKey32<int32>, HyperLink*> HyperLinkRefMap;
-			HyperLinkRefMap		fHyperLinkForRef;
-			typedef HashMap<HashString, HyperLink*> HyperLinkIDMap;
-			HyperLinkIDMap		fHyperLinkForID;
-			uint32				fNextOSCRef;
 };
 
 

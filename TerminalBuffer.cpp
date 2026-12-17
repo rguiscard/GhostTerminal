@@ -32,10 +32,7 @@ TerminalBuffer::TerminalBuffer()
 	fListenerValid(false),
 	fMode(MODE_INTERPRET_META_KEY | MODE_META_KEY_SENDS_ESCAPE | MODE_CURSOR_BLINKING),
 	fCursorStyle(BLOCK_CURSOR),
-	fMouseMode(MOUSE_MODE_OFF),
-	fMouseProtocol(MOUSE_PROTOCOL_X10),
-	fGhostty(NULL),
-	fNextOSCRef(1)
+	fGhostty(NULL)
 {
 }
 
@@ -43,14 +40,6 @@ TerminalBuffer::TerminalBuffer()
 TerminalBuffer::~TerminalBuffer()
 {
 	delete[] fColorsPalette;
-
-	HyperLinkRefMap::Iterator iterator = fHyperLinkForRef.GetIterator();
-	while (iterator.HasNext()) {
-		HyperLinkRefMap::Entry entry = iterator.Next();
-		delete entry.value;
-	}
-	fHyperLinkForID.Clear();
-	fHyperLinkForRef.Clear();
 }
 
 
@@ -158,18 +147,11 @@ TerminalBuffer::SetEncoding(int encoding)
 }
 
 
-void
-TerminalBuffer::SetMouseMode(MouseMode mouseMode)
-{
-	fMouseMode = mouseMode;
-}
-
-
 bool
 TerminalBuffer::IsMouseMode(MouseMode mouseMode) const
 {
 	if (fGhostty == NULL)
-		return mouseMode == fMouseMode;
+		return mouseMode == MOUSE_MODE_OFF;
 
 	switch (mouseMode) {
 		case MOUSE_MODE_OFF:
@@ -191,18 +173,11 @@ TerminalBuffer::IsMouseMode(MouseMode mouseMode) const
 }
 
 
-void
-TerminalBuffer::SetMouseProtocol(MouseProtocol mouseProtocol)
-{
-	fMouseProtocol = mouseProtocol;
-}
-
-
 bool
 TerminalBuffer::IsMouseProtocol(MouseProtocol mouseProtocol) const
 {
 	if (fGhostty == NULL)
-		return mouseProtocol == fMouseProtocol;
+		return mouseProtocol == MOUSE_PROTOCOL_X10;
 
 	switch (mouseProtocol) {
 		case MOUSE_PROTOCOL_X10:
@@ -310,34 +285,4 @@ status_t
 TerminalBuffer::ResizeTo(int32 width, int32 height, int32 historyCapacity)
 {
 	return BasicTerminalBuffer::ResizeTo(width, height, historyCapacity);
-}
-
-
-uint32
-TerminalBuffer::PutHyperLink(const char* id, BString& uri)
-{
-	HyperLink* hyperLink = NULL;
-	if (id != NULL)
-		hyperLink = fHyperLinkForID.Get(id);
-	if (hyperLink == NULL) {
-		hyperLink = new (std::nothrow) HyperLink(uri, fNextOSCRef++, id);
-		if (id != NULL)
-			fHyperLinkForID.Put(id, hyperLink);
-		HyperLink* oldHyperLink = fHyperLinkForRef.Get(hyperLink->OSCRef());
-		fHyperLinkForRef.Put(hyperLink->OSCRef(), hyperLink);
-		delete oldHyperLink;
-	}
-	return hyperLink->OSCRef();
-}
-
-
-bool
-TerminalBuffer::GetHyperLink(uint32 ref, HyperLink &_link)
-{
-	HyperLink* hyperLink = fHyperLinkForRef.Get(ref);
-	if (hyperLink == NULL) {
-		return false;
-	}
-	_link = *hyperLink;
-	return true;
 }
