@@ -222,6 +222,7 @@ private:
 
 			void				_DoPrint(BRect updateRect);
 			void				_UpdateScrollBarRange();
+			void				_PushColorsToGhostty();
 			void				_SecondaryMouseButtonDropped(BMessage* message);
 			void				_DoSecondaryMouseDropAction(BMessage* message);
 			void				_DoFileDrop(entry_ref &ref);

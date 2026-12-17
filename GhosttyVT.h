@@ -65,6 +65,7 @@ public:
 								Handle() const { return fTerminal; }
 			int					Columns() const;
 			int					Rows() const;
+			int					ScrollbackRows() const;
 			bool				IsAlternateScreenActive() const;
 			void				GetTitle(BString& title) const;
 

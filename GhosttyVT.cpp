@@ -173,8 +173,10 @@ GhosttyVT::Resize(int columns, int rows)
 	if (fTerminal == NULL)
 		return B_NO_INIT;
 
+	Lock();
 	GhosttyResult result = ghostty_terminal_resize(fTerminal,
 		(uint16_t)columns, (uint16_t)rows, 0, 0);
+	Unlock();
 	return result == GHOSTTY_SUCCESS ? B_OK : B_ERROR;
 }
 
@@ -253,6 +255,18 @@ GhosttyVT::Rows() const
 	uint16_t rows = 0;
 	if (fTerminal != NULL)
 		ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
+	return (int)rows;
+}
+
+
+int
+GhosttyVT::ScrollbackRows() const
+{
+	size_t rows = 0;
+	if (fTerminal != NULL) {
+		ghostty_terminal_get(fTerminal,
+			GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
+	}
 	return (int)rows;
 }
 

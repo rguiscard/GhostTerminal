@@ -566,6 +566,10 @@ TermView::SetTermSize(int rows, int columns, bool notifyShell)
 	// To keep things simple, get rid of the selection first.
 	_Deselect();
 
+	// Resize libghostty-vt first, so the bridge repopulates at the new size.
+	if (fShell != NULL && fShell->Ghostty() != NULL)
+		fShell->Ghostty()->Resize(columns, rows);
+
 	{
 		BAutolock _(fTextBuffer);
 		if (fTextBuffer->ResizeTo(columns, rows) != B_OK
@@ -588,6 +592,9 @@ TermView::SetTermSize(int rows, int columns, bool notifyShell)
 	// synchronize the visible text buffer
 	{
 		TextBufferSyncLocker _(this);
+
+		if (fShell != NULL && fShell->Ghostty() != NULL)
+			fShell->Ghostty()->Update(fTextBuffer);
 
 		_SynchronizeWithTextBuffer(0, -1);
 		int32 offset = _LineAt(0);
@@ -660,6 +667,7 @@ TermView::SetTermColor(uint index, rgb_color color, bool dynamic)
 	if (!dynamic) {
 		if (index < kTermColorCount)
 			fTextBuffer->SetPaletteColor(index, color);
+		_PushColorsToGhostty();
 		return;
 	}
 
@@ -690,6 +698,19 @@ TermView::SetTermColor(uint index, rgb_color color, bool dynamic)
 		default:
 			break;
 	}
+
+	_PushColorsToGhostty();
+}
+
+
+void
+TermView::_PushColorsToGhostty()
+{
+	if (fShell == NULL || fShell->Ghostty() == NULL)
+		return;
+
+	fShell->Ghostty()->SetColors(fTextBuffer->Palette(), kTermColorCount,
+		fTextForeColor, fTextBackColor, fCursorBackColor);
 }
 
 
@@ -1028,7 +1049,11 @@ TermView::_AttachShell(Shell *shell, const ShellParameters& shellParameters)
 
 	fShell = shell;
 
-	return fShell->AttachBuffer(TextBuffer());
+	status_t result = fShell->AttachBuffer(TextBuffer());
+	if (result == B_OK)
+		_PushColorsToGhostty();
+
+	return result;
 }
 
 
@@ -1304,7 +1329,9 @@ TermView::_UpdateScrollBarRange()
 		return;
 
 	int32 historySize;
-	{
+	if (fShell != NULL && fShell->Ghostty() != NULL) {
+		historySize = fShell->Ghostty()->ScrollbackRows();
+	} else {
 		BAutolock _(fTextBuffer);
 		historySize = fTextBuffer->HistorySize();
 	}
