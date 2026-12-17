@@ -826,15 +826,13 @@ TermView::HyperLinkState::_GetHyperLinkAt(BPoint where, bool pathPrefixOnly,
 	HyperLink& _link, TermPos& _start, TermPos& _end)
 {
 	TerminalBuffer* textBuffer = fView->fTextBuffer;
-	BasicTerminalBuffer* visibleTextBuffer = fView->fVisibleTextBuffer;
 	BAutolock textBufferLocker(textBuffer);
-	int32 firstVisible = fView->_LineAt(0);
 
 	TermPos pos = fView->_ConvertToTerminal(where);
 
 	UTF8Char character;
 	Attributes attr;
-	if (visibleTextBuffer->GetChar(pos.y - firstVisible, pos.x, character, attr) == A_CHAR
+	if (textBuffer->GetChar(pos.y, pos.x, character, attr) == A_CHAR
 		&& attr.Hyperlink() != 0) {
 		return textBuffer->GetHyperLink(attr.Hyperlink(), _link);
 	}

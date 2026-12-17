@@ -35,7 +35,6 @@ class BScrollBar;
 class BScrollView;
 class BString;
 class BStringView;
-class BasicTerminalBuffer;
 class DefaultCharClassifier;
 class InlineInput;
 class ResizeWindow;
@@ -314,7 +313,6 @@ private:
 
 			// Object pointer.
 			TerminalBuffer*		fTextBuffer;
-			BasicTerminalBuffer* fVisibleTextBuffer;
 			bool				fVisibleTextBufferChanged;
 			BScrollBar*			fScrollBar;
 			InlineInput*		fInline;

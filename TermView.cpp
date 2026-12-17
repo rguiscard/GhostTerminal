@@ -276,7 +276,6 @@ TermView::_InitObject(const ShellParameters& shellParameters)
 	fCursorState = 0;
 	fCursor = TermPos(0, 0);
 	fTextBuffer = NULL;
-	fVisibleTextBuffer = NULL;
 	fVisibleTextBufferChanged = false;
 	fScrollBar = NULL;
 	fInline = NULL;
@@ -308,10 +307,6 @@ TermView::_InitObject(const ShellParameters& shellParameters)
 	if (fTextBuffer == NULL)
 		return B_NO_MEMORY;
 
-	fVisibleTextBuffer = new(std::nothrow) BasicTerminalBuffer;
-	if (fVisibleTextBuffer == NULL)
-		return B_NO_MEMORY;
-
 	bool alternateScroll = PrefHandler::Default()->getBool(PREF_ALTERNATE_SCROLL);
 	if (alternateScroll)
 		fTextBuffer->SetMode(MODE_ALTERNATE_SCROLL);
@@ -326,10 +321,6 @@ TermView::_InitObject(const ShellParameters& shellParameters)
 	if (error != B_OK)
 		return error;
 	fTextBuffer->SetEncoding(fEncoding);
-
-	error = fVisibleTextBuffer->Init(fColumns, fRows + 2, 0);
-	if (error != B_OK)
-		return error;
 
 	fShell = new (std::nothrow) Shell();
 	if (fShell == NULL)
@@ -373,7 +364,6 @@ TermView::~TermView()
 	delete fSyncRunner;
 	delete fAutoScrollRunner;
 	delete fCharClassifier;
-	delete fVisibleTextBuffer;
 	delete fTextBuffer;
 	delete shell;
 }
@@ -572,11 +562,8 @@ TermView::SetTermSize(int rows, int columns, bool notifyShell)
 
 	{
 		BAutolock _(fTextBuffer);
-		if (fTextBuffer->ResizeTo(columns, rows) != B_OK
-			|| fVisibleTextBuffer->ResizeTo(columns, rows + 2, 0)
-				!= B_OK) {
+		if (fTextBuffer->ResizeTo(columns, rows) != B_OK)
 			return Bounds();
-		}
 	}
 
 //debug_printf("Invalidate()\n");
@@ -589,7 +576,6 @@ TermView::SetTermSize(int rows, int columns, bool notifyShell)
 
 	BRect rect(0, 0, fColumns * fFontWidth, fRows * fFontHeight);
 
-	// synchronize the visible text buffer
 	{
 		TextBufferSyncLocker _(this);
 
@@ -597,10 +583,6 @@ TermView::SetTermSize(int rows, int columns, bool notifyShell)
 			fShell->Ghostty()->Update(fTextBuffer);
 
 		_SynchronizeWithTextBuffer(0, -1);
-		int32 offset = _LineAt(0);
-		fVisibleTextBuffer->SynchronizeWith(fTextBuffer, offset, offset,
-			offset + rows + 2);
-		fVisibleTextBufferChanged = true;
 	}
 
 	if (notifyShell)
@@ -990,7 +972,6 @@ TermView::Clear()
 		BAutolock _(fTextBuffer);
 		fTextBuffer->Clear(true);
 	}
-	fVisibleTextBuffer->Clear(true);
 
 //debug_printf("Invalidate()\n");
 	Invalidate();
@@ -1232,7 +1213,6 @@ TermView::_DrawCursor()
 	BRect rect(fFontWidth * fCursor.x, _LineOffset(fCursor.y), 0, 0);
 	rect.right = rect.left + fFontWidth - 1;
 	rect.bottom = rect.top + fFontHeight - 1;
-	int32 firstVisible = _LineAt(0);
 
 	UTF8Char character;
 	Attributes attr;
@@ -1255,7 +1235,7 @@ TermView::_DrawCursor()
 	}
 
 	Highlight* highlight = _CheckHighlightRegion(TermPos(fCursor.x, fCursor.y));
-	if (fVisibleTextBuffer->GetChar(fCursor.y - firstVisible, fCursor.x,
+	if (fTextBuffer->GetChar(fCursor.y, fCursor.x,
 			character, attr) == A_CHAR
 			&& (fTextBuffer->CursorStyle() == BLOCK_CURSOR || !cursorVisible)) {
 
@@ -1431,7 +1411,6 @@ TermView::Draw(BRect updateRect)
 	int32 x1 = (int32)(updateRect.left / fFontWidth);
 	int32 x2 = std::min((int)(updateRect.right / fFontWidth), fColumns - 1);
 
-	int32 firstVisible = _LineAt(0);
 	int32 y1 = _LineAt(updateRect.top);
 	int32 y2 = std::min(_LineAt(updateRect.bottom), (int32)fRows - 1);
 
@@ -1465,7 +1444,7 @@ TermView::Draw(BRect updateRect)
 			int32 k = x1;
 			char buf[fColumns * 4 + 1];
 
-			if (fVisibleTextBuffer->IsFullWidthChar(j - firstVisible, k))
+			if (fTextBuffer->IsFullWidthChar(j, k))
 				k--;
 
 			if (k < 0)
@@ -1477,11 +1456,11 @@ TermView::Draw(BRect updateRect)
 					// This will clip lastColumn to the selection start or end
 					// to ensure the selection is not drawn at the same time as
 					// something else
-				int32 count = fVisibleTextBuffer->GetString(j - firstVisible, i,
+				int32 count = fTextBuffer->GetString(j, i,
 					lastColumn, buf, attr);
 
-// debug_printf("  fVisibleTextBuffer->GetString(%ld, %ld, %ld) -> (%ld, \"%.*s\"), highlight: %p\n",
-// j - firstVisible, i, lastColumn, count, (int)count, buf, highlight);
+// debug_printf("  fTextBuffer->GetString(%ld, %ld, %ld) -> (%ld, \"%.*s\"), highlight: %p\n",
+// j, i, lastColumn, count, (int)count, buf, highlight);
 
 				if (count == 0) {
 					// No chars to draw : we just fill the rectangle with the
@@ -2085,13 +2064,8 @@ TermView::ScrollTo(BPoint where)
 //destRect.left, destRect.top, destRect.right, destRect.bottom);
 	CopyBits(sourceRect, destRect);
 
-	// sync visible text buffer with text buffer
+	// the text buffer is the source of truth; just redraw the affected lines
 	if (newFirstLine != oldFirstLine || newLastLine != oldLastLine) {
-		if (newFirstLine != oldFirstLine)
-{
-//debug_printf("fVisibleTextBuffer->ScrollBy(%ld)\n", newFirstLine - oldFirstLine);
-			fVisibleTextBuffer->ScrollBy(newFirstLine - oldFirstLine);
-}
 		TextBufferSyncLocker _(this);
 		if (diff < 0)
 			_SynchronizeWithTextBuffer(newFirstLine, oldFirstLine - 1);
@@ -2374,10 +2348,6 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 		fCursor = fTextBuffer->Cursor();
 		_ActivateCursor(false);
 
-		int32 offset = _LineAt(0);
-		fVisibleTextBuffer->SynchronizeWith(fTextBuffer, offset, offset,
-			offset + fTextBuffer->Height() + 2);
-
 		info.Reset();
 		return;
 	}
@@ -2444,8 +2414,6 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 //sourceRect.left, sourceRect.top, sourceRect.right, sourceRect.bottom,
 //destRect.left, destRect.top, destRect.right, destRect.bottom);
 			CopyBits(sourceRect, destRect);
-
-			fVisibleTextBuffer->ScrollBy(linesScrolled);
 		}
 
 		// move highlights
@@ -2489,11 +2457,6 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 
 	if (visibleDirtyTop <= visibleDirtyBottom)
 		info.ExtendDirtyRegion(visibleDirtyTop, visibleDirtyBottom);
-
-	if (linesScrolled != 0 || info.IsDirtyRegionValid()) {
-		fVisibleTextBuffer->SynchronizeWith(fTextBuffer, firstVisible,
-			info.dirtyTop, info.dirtyBottom);
-	}
 
 	// invalidate cursor, if it changed
 	TermPos cursor = fTextBuffer->Cursor();
@@ -3361,7 +3324,6 @@ TermView::MakeDebugSnapshots()
 	BAutolock _(fTextBuffer);
 	time_t timeStamp = time(NULL);
 	fTextBuffer->MakeLinesSnapshots(timeStamp, ".TextBuffer.dump");
-	fVisibleTextBuffer->MakeLinesSnapshots(timeStamp, ".VisualTextBuffer.dump");
 }
 
 
