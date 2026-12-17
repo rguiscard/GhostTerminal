@@ -11,6 +11,7 @@
 #include <limits.h>
 #include <new>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <Beep.h>
@@ -712,4 +713,110 @@ GhosttyVT::_ReadHistoryRow(int32 historyY, TerminalCell* cells, int32& length)
 	}
 
 	return length > 0;
+}
+
+
+// OSC 8 hyperlinks
+
+bool
+GhosttyVT::HyperlinkAt(int32 row, int32 column, BString& uri)
+{
+	uri.Truncate(0);
+	if (fTerminal == NULL || column < 0)
+		return false;
+
+	Lock();
+	int32 scrollback = ScrollbackRows();
+	int32 screenY = scrollback + row;
+	bool result = screenY >= 0 && _ReadHyperlinkUri(screenY, column, uri);
+	Unlock();
+
+	return result;
+}
+
+
+bool
+GhosttyVT::HyperlinkSpan(int32 row, int32 column, BString& uri, int32& startX,
+	int32& endX)
+{
+	uri.Truncate(0);
+	startX = column;
+	endX = column + 1;
+
+	if (fTerminal == NULL || column < 0)
+		return false;
+
+	Lock();
+	int32 scrollback = ScrollbackRows();
+	int32 screenY = scrollback + row;
+	int32 columns = Columns();
+	if (screenY < 0 || !_ReadHyperlinkUri(screenY, column, uri)) {
+		Unlock();
+		return false;
+	}
+
+	// Scan left for the first cell with the same URI.
+	int32 left = column;
+	while (left > 0) {
+		BString candidate;
+		if (!_ReadHyperlinkUri(screenY, left - 1, candidate)
+			|| candidate != uri) {
+			break;
+		}
+		left--;
+	}
+
+	// Scan right for the last cell with the same URI.
+	int32 right = column;
+	while (right + 1 < columns) {
+		BString candidate;
+		if (!_ReadHyperlinkUri(screenY, right + 1, candidate)
+			|| candidate != uri) {
+			break;
+		}
+		right++;
+	}
+	Unlock();
+
+	startX = left;
+	endX = right + 1;
+	return true;
+}
+
+
+bool
+GhosttyVT::_ReadHyperlinkUri(int32 screenY, int32 column, BString& uri)
+{
+	uri.Truncate(0);
+	if (fTerminal == NULL || screenY < 0 || column < 0)
+		return false;
+
+	GhosttyPoint point;
+	point.tag = GHOSTTY_POINT_TAG_SCREEN;
+	point.value.coordinate.x = (uint16_t)column;
+	point.value.coordinate.y = (uint32_t)screenY;
+
+	GhosttyGridRef ref = { NULL, 0, 0 };
+	if (ghostty_terminal_grid_ref(fTerminal, point, &ref) != GHOSTTY_SUCCESS)
+		return false;
+
+	// Query the required length first (NULL/0 returns GHOSTTY_OUT_OF_SPACE
+	// with the needed size, or GHOSTTY_SUCCESS with length 0 when the cell
+	// has no hyperlink).
+	size_t length = 0;
+	GhosttyResult result = ghostty_grid_ref_hyperlink_uri(&ref, NULL, 0,
+		&length);
+	if (result != GHOSTTY_OUT_OF_SPACE || length == 0)
+		return false;
+
+	uint8_t* buffer = (uint8_t*)malloc(length);
+	if (buffer == NULL)
+		return false;
+
+	result = ghostty_grid_ref_hyperlink_uri(&ref, buffer, length, &length);
+	if (result == GHOSTTY_SUCCESS && length > 0)
+		uri.SetTo((const char*)buffer, (int32)length);
+
+	free(buffer);
+	return result == GHOSTTY_SUCCESS && length > 0;
 }

@@ -72,6 +72,14 @@ public:
 			int32				CursorStyle() const
 									{ return fCursorStyle; }
 
+			// OSC 8 hyperlinks: fetch the URI at a buffer position (row is a
+			// buffer line index: 0..rows-1 = screen, negative = history), and
+			// find the contiguous run of cells on that row sharing the URI.
+			bool				HyperlinkAt(int32 row, int32 column,
+									BString& uri);
+			bool				HyperlinkSpan(int32 row, int32 column,
+									BString& uri, int32& startX, int32& endX);
+
 			// Locking
 			void				Lock();
 			void				Unlock();
@@ -88,6 +96,8 @@ private:
 			void				_SyncHistory(TerminalBuffer* buffer);
 			bool				_ReadHistoryRow(int32 historyY,
 									TerminalCell* cells, int32& length);
+			bool				_ReadHyperlinkUri(int32 screenY, int32 column,
+									BString& uri);
 
 private:
 			GhosttyTerminal		fTerminal;

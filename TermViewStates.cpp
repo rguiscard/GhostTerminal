@@ -36,6 +36,7 @@
 #include <Array.h>
 
 #include "ActiveProcessInfo.h"
+#include "GhosttyVT.h"
 #include "Shell.h"
 #include "TermConst.h"
 #include "TerminalBuffer.h"
@@ -830,11 +831,19 @@ TermView::HyperLinkState::_GetHyperLinkAt(BPoint where, bool pathPrefixOnly,
 
 	TermPos pos = fView->_ConvertToTerminal(where);
 
-	UTF8Char character;
-	Attributes attr;
-	if (textBuffer->GetChar(pos.y, pos.x, character, attr) == A_CHAR
-		&& attr.Hyperlink() != 0) {
-		return textBuffer->GetHyperLink(attr.Hyperlink(), _link);
+	// OSC 8 hyperlinks: ask libghostty-vt for the hyperlink URI at this cell
+	// and the contiguous run of cells sharing it.
+	if (fView->fShell != NULL && fView->fShell->Ghostty() != NULL) {
+		BString uri;
+		int32 startX = pos.x;
+		int32 endX = pos.x + 1;
+		if (fView->fShell->Ghostty()->HyperlinkSpan(pos.y, pos.x, uri,
+				startX, endX)) {
+			_start = TermPos(startX, pos.y);
+			_end = TermPos(endX, pos.y);
+			_link = HyperLink(uri, HyperLink::TYPE_OSC_URL);
+			return true;
+		}
 	}
 
 	// try to get a URL first
