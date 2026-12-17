@@ -32,13 +32,10 @@ TermParse::TermParse(int fd)
 	:
 	fFd(fd),
 	fReaderThread(-1),
-	fBufferPosition(0),
-	fReadBufferSize(0),
 	fVT(NULL),
 	fBuffer(NULL),
 	fQuitting(true)
 {
-	memset(fReadBuffer, 0, READ_BUF_SIZE);
 }
 
 

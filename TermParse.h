@@ -56,10 +56,6 @@ private:
 
 	thread_id fReaderThread;
 
-	uint fBufferPosition;
-	uchar fReadBuffer[READ_BUF_SIZE];
-	int32 fReadBufferSize;
-
 	GhosttyVT* fVT;
 	TerminalBuffer* fBuffer;
 
