@@ -91,16 +91,6 @@ BasicTerminalBuffer::_Invalidate(int32 top, int32 bottom)
 }
 
 
-inline void
-BasicTerminalBuffer::_CursorChanged()
-{
-	if (!fDirtyInfo.messageSent) {
-		NotifyListener();
-		fDirtyInfo.messageSent = true;
-	}
-}
-
-
 // #pragma mark - public methods
 
 
@@ -115,16 +105,11 @@ BasicTerminalBuffer::BasicTerminalBuffer()
 	fHistory(NULL),
 	fAttributes(),
 	fSoftWrappedCursor(false),
-	fOverwriteMode(false),
 	fAlternateScreenActive(false),
-	fOriginMode(false),
-	fSavedOriginMode(false),
-	fAutoWrapMode(true),
 	fScreenReverseVideoMode(false),
 	fTabStops(NULL),
 	fEncoding(M_UTF8),
-	fCaptureFile(-1),
-	fLast()
+	fCaptureFile(-1)
 {
 }
 
@@ -157,9 +142,7 @@ BasicTerminalBuffer::Init(int32 width, int32 height, int32 historySize)
 
 	fScreenOffset = 0;
 
-	fOverwriteMode = true;
 	fAlternateScreenActive = false;
-	fOriginMode = fSavedOriginMode = false;
 
 	fScreen = _AllocateLines(width, height);
 	if (fScreen == NULL)
@@ -619,485 +602,6 @@ BasicTerminalBuffer::Find(const char* _pattern, const TermPos& start,
 
 
 void
-BasicTerminalBuffer::ReplaceChar(UTF8Char c)
-{
-	int32 width = c.IsFullWidth() ? FULL_WIDTH : HALF_WIDTH;
-
-	TerminalLine* line = _LineAt(fCursor.y);
-
-	if (width == FULL_WIDTH && fCursor.x == fWidth - 1) {
-		// There is not enough room to display two columns of a full-width character. Drop the
-		// character entirely, displaying a space instead. This matches xterm's behavior.
-		line->cells[fCursor.x].character = kSpaceChar;
-		line->cells[fCursor.x].attributes = fAttributes;
-	} else {
-		line->cells[fCursor.x].character = c;
-		line->cells[fCursor.x].attributes = fAttributes;
-		line->cells[fCursor.x].attributes.state |= (width == FULL_WIDTH ? A_WIDTH : 0);
-		if (width == FULL_WIDTH) {
-			line->cells[fCursor.x + 1].character = kSpaceChar;
-			line->cells[fCursor.x + 1].attributes = fAttributes;
-		}
-	}
-
-	_Invalidate(fCursor.y, fCursor.y);
-
-	if (line->length < fCursor.x + width)
-		line->length = fCursor.x + width;
-
-	fSoftWrappedCursor = false;
-}
-
-
-void
-BasicTerminalBuffer::InsertChar(UTF8Char c)
-{
-//debug_printf("BasicTerminalBuffer::InsertChar('%.*s' (%d), %#lx)\n",
-//(int)c.ByteCount(), c.bytes, c.bytes[0], attributes);
-	fLast = c;
-	int32 width = c.IsFullWidth() ? FULL_WIDTH : HALF_WIDTH;
-
-	if (!fAutoWrapMode && (fCursor.x + width) >= fWidth) {
-		ReplaceChar(c);
-		return;
-	}
-
-	if (fSoftWrappedCursor || (fCursor.x + width) > fWidth)
-		_SoftBreakLine();
-	else
-		_PadLineToCursor();
-
-	fSoftWrappedCursor = false;
-
-	if (!fOverwriteMode)
-		_InsertGap(width);
-
-	TerminalLine* line = _LineAt(fCursor.y);
-	line->cells[fCursor.x].character = c;
-	line->cells[fCursor.x].attributes = fAttributes;
-	line->cells[fCursor.x].attributes.state |= (width == FULL_WIDTH ? A_WIDTH : 0);
-	if (width == FULL_WIDTH) {
-		line->cells[fCursor.x + 1].character = kSpaceChar;
-		line->cells[fCursor.x + 1].attributes = fAttributes;
-	}
-
-	if (line->length < fCursor.x + width)
-		line->length = fCursor.x + width;
-
-	_Invalidate(fCursor.y, fCursor.y);
-
-	// If there are width columns between the cursor and screen width, advance the cursor. If not,
-	// set the soft-wrapped flag. Note that the cursor should be on the right-half cell of a
-	// full-width character that spans the rightmost two columns.
-	if (fCursor.x + width < fWidth) {
-		fCursor.x += width;
-	} else {
-		fCursor.x = fWidth - 1;
-		fSoftWrappedCursor = true;
-	}
-}
-
-
-void
-BasicTerminalBuffer::FillScreen(UTF8Char c, Attributes &attributes)
-{
-	uint32 width = HALF_WIDTH;
-	if (c.IsFullWidth()) {
-		attributes |= A_WIDTH;
-		width = FULL_WIDTH;
-	}
-
-	fSoftWrappedCursor = false;
-
-	for (int32 y = 0; y < fHeight; y++) {
-		TerminalLine *line = _LineAt(y);
-		for (int32 x = 0; x < fWidth / (int32)width; x++) {
-			line->cells[x].character = c;
-			line->cells[x].attributes = attributes;
-		}
-		line->length = fWidth / width;
-	}
-
-	_Invalidate(0, fHeight - 1);
-}
-
-
-void
-BasicTerminalBuffer::InsertCR()
-{
-	TerminalLine* line = _LineAt(fCursor.y);
-
-	line->softBreak = false;
-	fSoftWrappedCursor = false;
-	fCursor.x = 0;
-	_Invalidate(fCursor.y, fCursor.y);
-	_CursorChanged();
-}
-
-
-void
-BasicTerminalBuffer::InsertLF()
-{
-	fSoftWrappedCursor = false;
-
-	// If we're at the end of the scroll region, scroll. Otherwise just advance
-	// the cursor.
-	if (fCursor.y == fScrollBottom) {
-		_Scroll(fScrollTop, fScrollBottom, 1);
-	} else {
-		if (fCursor.y < fHeight - 1)
-			fCursor.y++;
-		_CursorChanged();
-	}
-}
-
-
-void
-BasicTerminalBuffer::InsertRI()
-{
-	fSoftWrappedCursor = false;
-
-	// If we're at the beginning of the scroll region, scroll. Otherwise just
-	// reverse the cursor.
-	if (fCursor.y == fScrollTop) {
-		_Scroll(fScrollTop, fScrollBottom, -1);
-	} else {
-		if (fCursor.y > 0)
-			fCursor.y--;
-		_CursorChanged();
-	}
-}
-
-
-void
-BasicTerminalBuffer::InsertTab()
-{
-	int32 x;
-
-	fSoftWrappedCursor = false;
-
-	// Find the next tab stop
-	for (x = fCursor.x + 1; x < fWidth && !fTabStops[x]; x++)
-		;
-	// Ensure x stayx within the line bounds
-	x = restrict_value(x, 0, fWidth - 1);
-
-	if (x != fCursor.x) {
-		TerminalLine* line = _LineAt(fCursor.y);
-		for (int32 i = fCursor.x; i <= x; i++) {
-			if (line->length <= i) {
-				line->cells[i].character = ' ';
-				line->cells[i].attributes = fAttributes;
-			}
-		}
-		fCursor.x = x;
-		if (line->length < fCursor.x)
-			line->length = fCursor.x;
-		_CursorChanged();
-	}
-}
-
-
-void
-BasicTerminalBuffer::InsertCursorBackTab(int32 numTabs)
-{
-	int32 x = fCursor.x - 1;
-
-	fSoftWrappedCursor = false;
-
-	// Find the next tab stop
-	while (numTabs-- > 0)
-		for (; x >=0 && !fTabStops[x]; x--)
-			;
-	// Ensure x stays within the line bounds
-	x = restrict_value(x, 0, fWidth - 1);
-
-	if (x != fCursor.x) {
-		fCursor.x = x;
-		_CursorChanged();
-	}
-}
-
-
-void
-BasicTerminalBuffer::InsertLines(int32 numLines)
-{
-	if (fCursor.y >= fScrollTop && fCursor.y < fScrollBottom) {
-		fSoftWrappedCursor = false;
-		_Scroll(fCursor.y, fScrollBottom, -numLines);
-	}
-}
-
-
-void
-BasicTerminalBuffer::SetInsertMode(int flag)
-{
-	fOverwriteMode = flag == MODE_OVER;
-}
-
-
-void
-BasicTerminalBuffer::InsertSpace(int32 num)
-{
-// TODO: Deal with full-width chars!
-	if (fCursor.x + num > fWidth)
-		num = fWidth - fCursor.x;
-
-	if (num > 0) {
-		fSoftWrappedCursor = false;
-		_PadLineToCursor();
-		_InsertGap(num);
-
-		TerminalLine* line = _LineAt(fCursor.y);
-		for (int32 i = fCursor.x; i < fCursor.x + num; i++) {
-			line->cells[i].character = kSpaceChar;
-			line->cells[i].attributes = fAttributes;
-		}
-
-		_Invalidate(fCursor.y, fCursor.y);
-	}
-}
-
-
-void
-BasicTerminalBuffer::EraseCharsFrom(int32 first, int32 numChars)
-{
-	TerminalLine* line = _LineAt(fCursor.y);
-
-	int32 end = min_c(first + numChars, fWidth);
-	for (int32 i = first; i < end; i++)
-		line->cells[i].attributes = fAttributes;
-
-	fSoftWrappedCursor = false;
-
-	end = min_c(first + numChars, line->length);
-	if (first > 0 && line->cells[first - 1].attributes.IsWidth())
-		first--;
-	if (end > 0 && line->cells[end - 1].attributes.IsWidth())
-		end++;
-
-	for (int32 i = first; i < end; i++) {
-		line->cells[i].character = kSpaceChar;
-		line->cells[i].attributes = fAttributes;
-	}
-
-	_Invalidate(fCursor.y, fCursor.y);
-}
-
-
-void
-BasicTerminalBuffer::EraseAbove()
-{
-	// Clear the preceding lines.
-	if (fCursor.y > 0)
-		_ClearLines(0, fCursor.y - 1);
-
-	fSoftWrappedCursor = false;
-
-	// Delete the chars on the cursor line before (and including) the cursor.
-	TerminalLine* line = _LineAt(fCursor.y);
-	if (fCursor.x < line->length) {
-		int32 to = fCursor.x;
-		if (line->cells[fCursor.x].attributes.IsWidth())
-			to++;
-		for (int32 i = 0; i <= to; i++) {
-			line->cells[i].attributes = fAttributes;
-			line->cells[i].character = kNonCharacter;
-		}
-	} else
-		line->Clear(fAttributes, fWidth);
-
-	_Invalidate(fCursor.y, fCursor.y);
-}
-
-
-void
-BasicTerminalBuffer::EraseBelow()
-{
-	fSoftWrappedCursor = false;
-
-	// Clear the following lines.
-	if (fCursor.y < fHeight - 1)
-		_ClearLines(fCursor.y + 1, fHeight - 1);
-
-	// Delete the chars on the cursor line after (and including) the cursor.
-	DeleteColumns();
-}
-
-
-void
-BasicTerminalBuffer::EraseAll()
-{
-	fSoftWrappedCursor = false;
-	_Scroll(0, fHeight - 1, fHeight);
-}
-
-
-void
-BasicTerminalBuffer::EraseScrollback()
-{
-	fSoftWrappedCursor = false;
-
-	// Clear the history
-	if (fHistory != NULL)
-		fHistory->Clear();
-
-	// Update the scrollbars
-	_Invalidate(0, 0);
-}
-
-
-void
-BasicTerminalBuffer::DeleteChars(int32 numChars)
-{
-	fSoftWrappedCursor = false;
-
-	int32 left = fWidth - fCursor.x;
-
-	TerminalLine* line = _LineAt(fCursor.y);
-	if (numChars < left) {
-		memmove(line->cells + fCursor.x, line->cells + fCursor.x + numChars,
-			(left - numChars) * sizeof(TerminalCell));
-	} else {
-		numChars = left;
-	}
-
-	for (int i = fWidth - 1; i >= fWidth - numChars; i--) {
-		line->cells[i].character = kNonCharacter;
-		line->cells[i].attributes = fAttributes;
-	}
-
-	_Invalidate(fCursor.y, fCursor.y);
-}
-
-
-void
-BasicTerminalBuffer::DeleteColumnsFrom(int32 first)
-{
-	fSoftWrappedCursor = false;
-
-	TerminalLine* line = _LineAt(fCursor.y);
-
-	for (int32 i = first; i < fWidth; i++) {
-		line->cells[i].attributes = fAttributes;
-		line->cells[i].character = kNonCharacter;
-	}
-
-	_Invalidate(fCursor.y, fCursor.y);
-}
-
-
-void
-BasicTerminalBuffer::DeleteLines(int32 numLines)
-{
-	if (fCursor.y >= fScrollTop && fCursor.y <= fScrollBottom) {
-		fSoftWrappedCursor = false;
-		_Scroll(fCursor.y, fScrollBottom, numLines);
-	}
-}
-
-
-void
-BasicTerminalBuffer::SaveAttributes()
-{
-	fSavedAttributes = fAttributes;
-}
-
-
-void
-BasicTerminalBuffer::RestoreAttributes()
-{
-	fAttributes = fSavedAttributes;
-}
-
-
-void
-BasicTerminalBuffer::SaveCursor()
-{
-	fSavedCursors.push(fCursor);
-}
-
-
-void
-BasicTerminalBuffer::RestoreCursor()
-{
-	if (fSavedCursors.size() == 0)
-		return;
-
-	_SetCursor(fSavedCursors.top().x, fSavedCursors.top().y, true);
-	fSavedCursors.pop();
-}
-
-
-void
-BasicTerminalBuffer::SetScrollRegion(int32 top, int32 bottom)
-{
-	fScrollTop = restrict_value(top, 0, fHeight - 1);
-	fScrollBottom = restrict_value(bottom, fScrollTop, fHeight - 1);
-
-	// also sets the cursor position
-	_SetCursor(0, 0, false);
-}
-
-
-int32
-BasicTerminalBuffer::GetScrollRegionTop()
-{
-	return fScrollTop;
-}
-
-
-int32
-BasicTerminalBuffer::GetScrollRegionBottom()
-{
-	return fScrollBottom;
-}
-
-
-void
-BasicTerminalBuffer::SetOriginMode(bool enabled)
-{
-	fOriginMode = enabled;
-	_SetCursor(0, 0, false);
-}
-
-
-bool
-BasicTerminalBuffer::IsOriginMode()
-{
-	return fOriginMode;
-}
-
-
-void
-BasicTerminalBuffer::SaveOriginMode()
-{
-	fSavedOriginMode = fOriginMode;
-}
-
-
-void
-BasicTerminalBuffer::RestoreOriginMode()
-{
-	fOriginMode = fSavedOriginMode;
-}
-
-
-void
-BasicTerminalBuffer::SetAutoWrapMode(bool enabled)
-{
-	fAutoWrapMode = enabled;
-}
-
-
-bool
-BasicTerminalBuffer::IsAutoWrapMode()
-{
-	return fAutoWrapMode;
-}
-
-
-void
 BasicTerminalBuffer::SetScreenReverseVideoMode(bool enabled)
 {
 	fScreenReverseVideoMode = enabled;
@@ -1113,30 +617,6 @@ BasicTerminalBuffer::IsScreenReverseVideoMode()
 
 
 void
-BasicTerminalBuffer::SetTabStop(int32 x)
-{
-	x = restrict_value(x, 0, fWidth - 1);
-	fTabStops[x] = true;
-}
-
-
-void
-BasicTerminalBuffer::ClearTabStop(int32 x)
-{
-	x = restrict_value(x, 0, fWidth - 1);
-	fTabStops[x] = false;
-}
-
-
-void
-BasicTerminalBuffer::ClearAllTabStops()
-{
-	for (int32 i = 0; i < fWidth; i++)
-		fTabStops[i] = false;
-}
-
-
-void
 BasicTerminalBuffer::NotifyListener()
 {
 	// Implemented by derived classes.
@@ -1144,28 +624,6 @@ BasicTerminalBuffer::NotifyListener()
 
 
 // #pragma mark - private methods
-
-
-void
-BasicTerminalBuffer::_SetCursor(int32 x, int32 y, bool absolute)
-{
-//debug_printf("BasicTerminalBuffer::_SetCursor(%d, %d)\n", x, y);
-	fSoftWrappedCursor = false;
-
-	x = restrict_value(x, 0, fWidth - 1);
-	if (fOriginMode && !absolute) {
-		y += fScrollTop;
-		y = restrict_value(y, fScrollTop, fScrollBottom);
-	} else {
-		y = restrict_value(y, 0, fHeight - 1);
-	}
-
-	if (x != fCursor.x || y != fCursor.y) {
-		fCursor.x = x;
-		fCursor.y = y;
-		_CursorChanged();
-	}
-}
 
 
 void
@@ -1337,7 +795,6 @@ BasicTerminalBuffer::_ResizeSimple(int32 width, int32 height,
 
 	fScrollTop = 0;
 	fScrollBottom = fHeight - 1;
-	fOriginMode = fSavedOriginMode = false;
 
 	fScreenOffset = 0;
 
@@ -1546,7 +1003,6 @@ BasicTerminalBuffer::_ResizeRewrap(int32 width, int32 height,
 
 	fScrollTop = 0;
 	fScrollBottom = fHeight - 1;
-	fOriginMode = fSavedOriginMode = false;
 
 	return B_OK;
 }
@@ -1691,35 +1147,6 @@ BasicTerminalBuffer::_Scroll(int32 top, int32 bottom, int32 numLines)
 }
 
 
-void
-BasicTerminalBuffer::_SoftBreakLine()
-{
-	TerminalLine* line = _LineAt(fCursor.y);
-	line->softBreak = true;
-
-	fCursor.x = 0;
-	if (fCursor.y == fScrollBottom)
-		_Scroll(fScrollTop, fScrollBottom, 1);
-	else
-		fCursor.y++;
-}
-
-
-void
-BasicTerminalBuffer::_PadLineToCursor()
-{
-	TerminalLine* line = _LineAt(fCursor.y);
-	if (line->length < fCursor.x)
-		for (int32 i = line->length; i < fCursor.x; i++)
-			line->cells[i].character = kSpaceChar;
-
-	for (int32 i = 0; i < fCursor.x; i++) {
-		if (line->cells[i].character == kNonCharacter)
-			line->cells[i].character = kSpaceChar;
-	}
-}
-
-
 /*static*/ void
 BasicTerminalBuffer::_TruncateLine(TerminalLine* line, int32 length)
 {
@@ -1730,22 +1157,6 @@ BasicTerminalBuffer::_TruncateLine(TerminalLine* line, int32 length)
 		length--;
 
 	line->length = length;
-}
-
-
-void
-BasicTerminalBuffer::_InsertGap(int32 width)
-{
-// ASSERT(fCursor.x + width <= fWidth)
-	TerminalLine* line = _LineAt(fCursor.y);
-
-	int32 toMove = min_c(line->length - fCursor.x, fWidth - fCursor.x - width);
-	if (toMove > 0) {
-		memmove(line->cells + fCursor.x + width,
-			line->cells + fCursor.x, toMove * sizeof(TerminalCell));
-	}
-
-	line->length = min_c(line->length + width, fWidth);
 }
 
 
@@ -1968,12 +1379,6 @@ BasicTerminalBuffer::CaptureChar(char ch)
 		write(fCaptureFile, &ch, 1);
 }
 
-
-void
-BasicTerminalBuffer::InsertLastChar()
-{
-	InsertChar(fLast);
-}
 
 #endif
 

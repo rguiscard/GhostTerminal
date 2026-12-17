@@ -121,8 +121,6 @@ public:
 
 	inline	Attributes			GetAttributes();
 	inline	void				SetAttributes(const Attributes& attributes);
-			void				SaveAttributes();
-			void				RestoreAttributes();
 
 			// snapshots and data capture for debugging
 			void				MakeLinesSnapshots(time_t timeStamp,
@@ -130,68 +128,17 @@ public:
 			void				StartStopDebugCapture();
 			void				CaptureChar(char ch);
 
-			// insert chars/lines
-			void				InsertChar(UTF8Char c);
-			void				ReplaceChar(UTF8Char c);
-			void				FillScreen(UTF8Char c, Attributes &attr);
-
-			void				InsertCR();
-			void				InsertLF();
-			void				InsertRI();
-			void				InsertTab();
-			void				InsertCursorBackTab(int32 numTabs);
-			void				SetInsertMode(int flag);
-			void				InsertSpace(int32 num);
-			void				InsertLines(int32 numLines);
-			void				InsertLastChar();
-
-			// delete chars/lines
-	inline	void				EraseChars(int32 numChars);
-			void				EraseCharsFrom(int32 first, int32 numChars);
-			void				EraseAbove();
-			void				EraseBelow();
-			void				EraseAll();
-			void				EraseScrollback();
-			void				DeleteChars(int32 numChars);
-	inline	void				DeleteColumns();
-			void				DeleteColumnsFrom(int32 first);
-			void				DeleteLines(int32 numLines);
-
 			// get and set cursor position
-	inline	void				SetCursor(int32 x, int32 y);
-	inline	void				SetCursorX(int32 x);
-	inline	void				SetCursorY(int32 y);
 	inline	TermPos				Cursor() const			{ return fCursor; }
-			void				SaveCursor();
-			void				RestoreCursor();
-
-			// move cursor
-	inline	void				MoveCursorRight(int32 num);
-	inline	void				MoveCursorLeft(int32 num);
-	inline	void				MoveCursorUp(int32 num);
-	inline	void				MoveCursorDown(int32 num);
-	inline	void				NextLine();
 
 			// scroll region
 	inline	void				ScrollBy(int32 numLines);
-			void				SetScrollRegion(int32 top, int32 bottom);
-			int32				GetScrollRegionTop();
-			int32				GetScrollRegionBottom();
 
 			// modes
-			void				SetOriginMode(bool enabled);
-			bool				IsOriginMode();
-			void				SaveOriginMode();
-			void				RestoreOriginMode();
-			void				SetAutoWrapMode(bool enabled);
-			bool				IsAutoWrapMode();
 			void				SetScreenReverseVideoMode(bool enabled);
 			bool				IsScreenReverseVideoMode();
 
 			// tab stops
-			void				SetTabStop(int32 x);
-			void				ClearTabStop(int32 x);
-			void				ClearAllTabStops();
 			status_t			SetDefaultTabStops(int32 width);
 
 			// Bridge API used by GhosttyVT to populate the screen from
@@ -219,8 +166,6 @@ protected:
 									TerminalLine* lineBuffer) const;
 
 	inline	void				_Invalidate(int32 top, int32 bottom);
-	inline	void				_CursorChanged();
-			void				_SetCursor(int32 x, int32 y, bool absolute);
 			void				_InvalidateAll();
 
 	static	TerminalLine**		_AllocateLines(int32 width, int32 count);
@@ -235,10 +180,7 @@ protected:
 									int32 historyCapacity);
 			void				_Scroll(int32 top, int32 bottom,
 									int32 numLines);
-			void				_SoftBreakLine();
-			void				_PadLineToCursor();
 	static	void				_TruncateLine(TerminalLine* line, int32 length);
-			void				_InsertGap(int32 width);
 			TerminalLine*		_GetPartialLineString(BString& string,
 									int32 row, int32 startColumn,
 									int32 endColumn) const;
@@ -265,25 +207,17 @@ protected:
 			HistoryBuffer*		fHistory;
 
 			Attributes			fAttributes;
-			Attributes			fSavedAttributes;
 
 			// cursor position (origin: (0, 0))
 			TermPos				fCursor;
-			std::stack<TermPos>	fSavedCursors;
 			bool				fSoftWrappedCursor;
 
-			bool				fOverwriteMode;	// false for insert
 			bool				fAlternateScreenActive;
-			bool				fOriginMode;
-			bool				fSavedOriginMode;
-			bool				fAutoWrapMode;
 			bool				fScreenReverseVideoMode;
 			bool*				fTabStops;
 
 			int					fEncoding;
 			int					fCaptureFile;
-
-			UTF8Char			fLast;
 
 			// listener/dirty region management
 			TerminalBufferDirtyInfo fDirtyInfo;
@@ -319,79 +253,9 @@ BasicTerminalBuffer::SetAttributes(const Attributes& attributes)
 
 
 void
-BasicTerminalBuffer::EraseChars(int32 numChars)
-{
-	EraseCharsFrom(fCursor.x, numChars);
-}
-
-
-void
-BasicTerminalBuffer::DeleteColumns()
-{
-	DeleteColumnsFrom(fCursor.x);
-}
-
-
-void
-BasicTerminalBuffer::SetCursor(int32 x, int32 y)
-{
-	_SetCursor(x, y, false);
-}
-
-
-void
-BasicTerminalBuffer::SetCursorX(int32 x)
-{
-	SetCursor(x, fCursor.y);
-}
-
-
-void
-BasicTerminalBuffer::SetCursorY(int32 y)
-{
-	SetCursor(fCursor.x, y);
-}
-
-
-void
-BasicTerminalBuffer::MoveCursorRight(int32 num)
-{
-	SetCursor(fCursor.x + num, fCursor.y);
-}
-
-
-void
-BasicTerminalBuffer::MoveCursorLeft(int32 num)
-{
-	SetCursor(fCursor.x - num, fCursor.y);
-}
-
-
-void
-BasicTerminalBuffer::MoveCursorUp(int32 num)
-{
-	SetCursor(fCursor.x, fCursor.y - num);
-}
-
-
-void
-BasicTerminalBuffer::MoveCursorDown(int32 num)
-{
-	SetCursor(fCursor.x, fCursor.y + num);
-}
-
-
-void
 BasicTerminalBuffer::ScrollBy(int32 numLines)
 {
 	_Scroll(fScrollTop, fScrollBottom, numLines);
-}
-
-
-void
-BasicTerminalBuffer::NextLine()
-{
-	SetCursor(0, fCursor.y + 1);
 }
 
 #endif	// BASIC_TERMINAL_BUFFER_H
