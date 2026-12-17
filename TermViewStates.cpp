@@ -41,7 +41,6 @@
 #include "TermConst.h"
 #include "TerminalBuffer.h"
 #include "VTkeymap.h"
-#include "VTKeyTbl.h"
 
 
 #undef B_TRANSLATION_CONTEXT
@@ -188,33 +187,113 @@ TermView::DefaultState::ModifiersChanged(int32 oldModifiers, int32 modifiers)
 }
 
 
-static char*
-_BuildXtermPCFunctionKeySequence(char* dest, int destN, int32 modifiers, const char* prefix,
-	char first, char last)
+// Maps a Haiku key message to a GhosttyKey. `bytes`/`numBytes` is what the
+// keymap produced (the produced character or a Haiku key code), `rawChar` is
+// the unmodified character, `key` is the Haiku key code (used for function
+// keys).
+static GhosttyKey
+_HaikuKeyToGhosttyKey(int32 key, const char* bytes, int32 numBytes,
+	int32 rawChar)
 {
-	// This helper function builds a sequence used specifically by Xterm-conforming terminals
-	// for encoding key modifiers (ctrl, alt, shift) used with arrow keys, Home/End, Ins/Del,
-	// PgUp/PgDn, and function keys F1-F12.
+	if (numBytes != 1)
+		return GHOSTTY_KEY_UNIDENTIFIED;
 
-	uint8 ctrl = (modifiers & B_CONTROL_KEY) != 0;
-	uint8 alt = (modifiers & B_OPTION_KEY) != 0;
-	uint8 shift = (modifiers & B_SHIFT_KEY) != 0;
-
-	if (!(ctrl || alt || shift)) {
-		if (last == '~')
-			snprintf(dest, destN, "%s%c%c", prefix, first, last);
-		else
-			snprintf(dest, destN, "%s%c", prefix, last);
-
-		return dest;
+	switch (*bytes) {
+		case B_RETURN:
+			if (rawChar == B_RETURN)
+				return GHOSTTY_KEY_ENTER;
+			break;
+		case B_DELETE:
+			return GHOSTTY_KEY_DELETE;
+		case B_BACKSPACE:
+			return GHOSTTY_KEY_BACKSPACE;
+		case B_LEFT_ARROW:
+			if (rawChar == B_LEFT_ARROW)
+				return GHOSTTY_KEY_ARROW_LEFT;
+			break;
+		case B_RIGHT_ARROW:
+			if (rawChar == B_RIGHT_ARROW)
+				return GHOSTTY_KEY_ARROW_RIGHT;
+			break;
+		case B_UP_ARROW:
+			if (rawChar == B_UP_ARROW)
+				return GHOSTTY_KEY_ARROW_UP;
+			break;
+		case B_DOWN_ARROW:
+			if (rawChar == B_DOWN_ARROW)
+				return GHOSTTY_KEY_ARROW_DOWN;
+			break;
+		case B_INSERT:
+			if (rawChar == B_INSERT)
+				return GHOSTTY_KEY_INSERT;
+			break;
+		case B_HOME:
+			if (rawChar == B_HOME)
+				return GHOSTTY_KEY_HOME;
+			break;
+		case B_END:
+			if (rawChar == B_END)
+				return GHOSTTY_KEY_END;
+			break;
+		case B_PAGE_UP:
+			if (rawChar == B_PAGE_UP)
+				return GHOSTTY_KEY_PAGE_UP;
+			break;
+		case B_PAGE_DOWN:
+			if (rawChar == B_PAGE_DOWN)
+				return GHOSTTY_KEY_PAGE_DOWN;
+			break;
+		case B_FUNCTION_KEY:
+			{
+				static const int32 kFunctionKeys[12] = {
+					F1_KEY, F2_KEY, F3_KEY, F4_KEY, F5_KEY, F6_KEY,
+					F7_KEY, F8_KEY, F9_KEY, F10_KEY, F11_KEY, F12_KEY
+				};
+				for (int32 i = 0; i < 12; i++) {
+					if (key == kFunctionKeys[i])
+						return (GhosttyKey)(GHOSTTY_KEY_F1 + i);
+				}
+			}
+			break;
+		case B_TAB:
+			return GHOSTTY_KEY_TAB;
+		case B_ESCAPE:
+			return GHOSTTY_KEY_ESCAPE;
 	}
 
-	// Xterm's modifiers map can be computed as a bitmask of bits for ctrl, shift, alt plus 1.
-	uint xtermModifiers = (ctrl + alt + shift) == 0 ? 0 : (ctrl << 2 | alt << 1 | shift) + 1;
+	// Printable characters (including Ctrl+letter, where the produced byte
+	// is a control character but rawChar is the letter).
+	int32 c = rawChar;
+	if (c >= 'a' && c <= 'z')
+		return (GhosttyKey)(GHOSTTY_KEY_A + (c - 'a'));
+	if (c >= 'A' && c <= 'Z')
+		return (GhosttyKey)(GHOSTTY_KEY_A + (c - 'A'));
+	if (c >= '0' && c <= '9')
+		return (GhosttyKey)(GHOSTTY_KEY_DIGIT_0 + (c - '0'));
+	if (c == ' ')
+		return GHOSTTY_KEY_SPACE;
 
-	// When a modifier is set, prefix is always CSI.
-	snprintf(dest, destN, "\033[%c;%u%c", first, xtermModifiers, last);
-	return dest;
+	return GHOSTTY_KEY_UNIDENTIFIED;
+}
+
+
+static GhosttyMods
+_HaikuModsToGhosttyMods(int32 mod)
+{
+	GhosttyMods mods = 0;
+	if ((mod & B_SHIFT_KEY) != 0)
+		mods |= GHOSTTY_MODS_SHIFT;
+	if ((mod & B_CONTROL_KEY) != 0)
+		mods |= GHOSTTY_MODS_CTRL;
+	if ((mod & B_OPTION_KEY) != 0)
+		mods |= GHOSTTY_MODS_ALT;
+	if ((mod & B_COMMAND_KEY) != 0)
+		mods |= GHOSTTY_MODS_SUPER;
+	if ((mod & B_CAPS_LOCK) != 0)
+		mods |= GHOSTTY_MODS_CAPS_LOCK;
+	if ((mod & B_NUM_LOCK) != 0)
+		mods |= GHOSTTY_MODS_NUM_LOCK;
+	return mods;
 }
 
 
@@ -304,129 +383,123 @@ TermView::DefaultState::KeyDown(const char* bytes, int32 numBytes)
 		return;
 	}
 
-	// Terminal filters RET, ENTER, F1...F12, and ARROW key code.
-	const char *toWrite = NULL;
-	char outputBuffer[12];
-	const char* prefix = "\033[";
-	if (fView->TextBuffer()->IsMode(MODE_APPLICATION_CURSOR_KEYS))
-		prefix = "\033O"; // SS3, 7-bit encoding.
-
-	switch (*bytes) {
-		case B_RETURN:
-			if (rawChar == B_RETURN)
-				toWrite = fView->TextBuffer()->IsMode(MODE_LINEFEED_NEWLINE) ? "\r\n" : "\r";
-			break;
-
-		case B_DELETE:
-			toWrite = DELETE_KEY_CODE;
-			break;
-
-		case B_BACKSPACE:
-			// Translate only the actual backspace key to the backspace
-			// code. CTRL-H shall just be echoed.
-			if (!((mod & B_CONTROL_KEY) && rawChar == 'h'))
-				toWrite = BACKSPACE_KEY_CODE;
-			break;
-
-		case B_LEFT_ARROW:
-			if (rawChar == B_LEFT_ARROW) {
-				toWrite = _BuildXtermPCFunctionKeySequence(outputBuffer, sizeof(outputBuffer), mod,
-					prefix, '1', 'D');
-			}
-			break;
-
-		case B_RIGHT_ARROW:
-			if (rawChar == B_RIGHT_ARROW) {
-				toWrite = _BuildXtermPCFunctionKeySequence(outputBuffer, sizeof(outputBuffer), mod,
-					prefix, '1', 'C');
-			}
-			break;
-
-		case B_UP_ARROW:
-			if ((mod & B_CONTROL_KEY) && (mod & B_SHIFT_KEY)) {
-				fView->_ScrollTo(fView->fScrollOffset - fView->fFontHeight, true);
-				return;
-			}
-
-			if (rawChar == B_UP_ARROW) {
-				toWrite = _BuildXtermPCFunctionKeySequence(outputBuffer, sizeof(outputBuffer), mod,
-					prefix, '1', 'A');
-			}
-			break;
-
-		case B_DOWN_ARROW:
-			if ((mod & B_CONTROL_KEY) && (mod & B_SHIFT_KEY)) {
-				fView->_ScrollTo(fView->fScrollOffset + fView->fFontHeight, true);
-				return;
-			}
-
-			if (rawChar == B_DOWN_ARROW) {
-				toWrite = _BuildXtermPCFunctionKeySequence(outputBuffer, sizeof(outputBuffer), mod,
-					prefix, '1', 'B');
-			}
-			break;
-
-		case B_INSERT:
-			if (rawChar == B_INSERT)
-				toWrite = INSERT_KEY_CODE;
-			break;
-
-		case B_HOME:
-			if (rawChar == B_HOME) {
-				toWrite = _BuildXtermPCFunctionKeySequence(outputBuffer, sizeof(outputBuffer), mod,
-					prefix, '1', 'H');
-			}
-			break;
-
-		case B_END:
-			if (rawChar == B_END) {
-				toWrite = _BuildXtermPCFunctionKeySequence(outputBuffer, sizeof(outputBuffer), mod,
-					prefix, '1', 'F');
-			}
-			break;
-
-		case B_PAGE_UP:
-			if (mod & B_SHIFT_KEY) {
-				fView->_ScrollTo(fView->fScrollOffset - fView->fFontHeight * fView->fRows, true);
-				return;
-			}
-			if (rawChar == B_PAGE_UP)
-				toWrite = PAGE_UP_KEY_CODE;
-			break;
-
-		case B_PAGE_DOWN:
-			if (mod & B_SHIFT_KEY) {
-				fView->_ScrollTo(fView->fScrollOffset + fView->fFontHeight * fView->fRows, true);
-				return;
-			}
-			if (rawChar == B_PAGE_DOWN)
-				toWrite = PAGE_DOWN_KEY_CODE;
-			break;
-
-		case B_FUNCTION_KEY:
-			for (int32 i = 0; i < 12; i++) {
-				if (key == function_keycode_table[i]) {
-					toWrite = function_key_char_table[i];
-					break;
-				}
-			}
-			break;
+	// Terminal-handled shortcuts (never sent to the PTY).
+	if (*bytes == B_UP_ARROW && rawChar == B_UP_ARROW
+		&& (mod & B_CONTROL_KEY) != 0 && (mod & B_SHIFT_KEY) != 0) {
+		fView->_ScrollTo(fView->fScrollOffset - fView->fFontHeight, true);
+		return;
+	}
+	if (*bytes == B_DOWN_ARROW && rawChar == B_DOWN_ARROW
+		&& (mod & B_CONTROL_KEY) != 0 && (mod & B_SHIFT_KEY) != 0) {
+		fView->_ScrollTo(fView->fScrollOffset + fView->fFontHeight, true);
+		return;
+	}
+	if (*bytes == B_PAGE_UP && rawChar == B_PAGE_UP
+		&& (mod & B_SHIFT_KEY) != 0) {
+		fView->_ScrollTo(fView->fScrollOffset - fView->fFontHeight * fView->fRows,
+			true);
+		return;
+	}
+	if (*bytes == B_PAGE_DOWN && rawChar == B_PAGE_DOWN
+		&& (mod & B_SHIFT_KEY) != 0) {
+		fView->_ScrollTo(fView->fScrollOffset + fView->fFontHeight * fView->fRows,
+			true);
+		return;
 	}
 
-	// If the above code proposed an alternative string to write, we get it's
-	// length. Otherwise we write exactly the bytes passed to this method.
-	size_t toWriteLen;
-	if (toWrite != NULL) {
-		toWriteLen = strlen(toWrite);
-	} else {
-		toWrite = bytes;
-		toWriteLen = numBytes;
+	GhosttyVT* ghostty = fView->fShell != NULL
+		? fView->fShell->Ghostty() : NULL;
+	bool kitty = ghostty != NULL && ghostty->KittyKeyboardEnabled();
+
+	// Keep the old GhostTerminal legacy behavior for a few keys where the
+	// libghostty encoder differs. Only applies when the program has not
+	// enabled the Kitty keyboard protocol.
+	if (!kitty) {
+		// Modified Enter: old Terminal always sends CR (or CR LF with LNM).
+		if (*bytes == B_RETURN && rawChar == B_RETURN) {
+			const char* toWrite = fView->TextBuffer()->IsMode(MODE_LINEFEED_NEWLINE)
+				? "\r\n" : "\r";
+			fView->_ScrollTo(0, true);
+			fView->fShell->Write(toWrite, strlen(toWrite));
+			return;
+		}
+
+		// Ctrl+Shift+letter: old Terminal sends the control byte produced by
+		// the keymap (the encoder would send a CSIu sequence).
+		if ((mod & B_CONTROL_KEY) != 0 && (mod & B_SHIFT_KEY) != 0
+			&& (unsigned char)*bytes < 0x20) {
+			fView->_ScrollTo(0, true);
+			fView->fShell->Write(bytes, 1);
+			return;
+		}
 	}
 
+	// Encode via libghostty-vt (legacy encoding, or Kitty when enabled).
+	GhosttyKey ghosttyKey = _HaikuKeyToGhosttyKey(key, bytes, numBytes,
+		rawChar);
+
+	// The encoder expects the printable character the key produces, not a
+	// control character. For Ctrl+letter, rawChar holds the letter.
+	const char* utf8 = NULL;
+	size_t utf8Len = 0;
+	char charBuffer[4];
+	if ((unsigned char)*bytes >= 0x20 && (unsigned char)*bytes != 0x7f) {
+		utf8 = bytes;
+		utf8Len = numBytes;
+	} else if (rawChar >= 0x20 && rawChar < 0x7f) {
+		int32 c = rawChar;
+		if ((mod & B_SHIFT_KEY) != 0 && c >= 'a' && c <= 'z')
+			c = c - 'a' + 'A';
+		charBuffer[0] = (char)c;
+		utf8 = charBuffer;
+		utf8Len = 1;
+	}
+
+	uint32_t unshifted = 0;
+	if (rawChar >= 0x20 && rawChar < 0x7f)
+		unshifted = (uint32_t)rawChar;
+
+	// A Shift that changed the produced character (e.g. Shift+; -> ':') was
+	// consumed to produce it, so the encoder must not report Shift as a
+	// binding modifier (otherwise it sends a CSIu sequence instead of the
+	// plain character).
+	GhosttyMods consumedMods = 0;
+	if (utf8Len == 1 && rawChar >= 0x20 && rawChar < 0x7f
+		&& (unsigned char)utf8[0] != (unsigned char)rawChar) {
+		consumedMods |= GHOSTTY_MODS_SHIFT;
+	}
+
+	uint8_t encoded[64];
+	size_t encodedLen = 0;
+	if (ghostty != NULL) {
+		encodedLen = ghostty->EncodeKey(ghosttyKey,
+			_HaikuModsToGhosttyMods(mod), consumedMods,
+			utf8, utf8Len, unshifted, encoded, sizeof(encoded));
+	}
+
+	if (encodedLen > 0) {
+		if (fView->fEncoding != M_UTF8) {
+			char destBuffer[64];
+			int32 destLen = sizeof(destBuffer);
+			int32 state = 0;
+			int32 sourceLen = (int32)encodedLen;
+			convert_from_utf8(fView->fEncoding, (const char*)encoded,
+				&sourceLen, destBuffer, &destLen, &state, '?');
+			fView->_ScrollTo(0, true);
+			fView->fShell->Write(destBuffer, destLen);
+			return;
+		}
+
+		fView->_ScrollTo(0, true);
+		fView->fShell->Write(encoded, encodedLen);
+		return;
+	}
+
+	// Fallback (no Ghostty attached, or encoder produced nothing):
+	// write the bytes the key produced.
 	fView->_ScrollTo(0, true);
-	fView->fShell->Write(toWrite, toWriteLen);
+	fView->fShell->Write(bytes, numBytes);
 }
-
 
 void
 TermView::DefaultState::MouseDown(BPoint where, int32 buttons, int32 modifiers)

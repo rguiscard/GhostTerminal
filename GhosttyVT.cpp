@@ -57,6 +57,8 @@ GhosttyVT::GhosttyVT()
 	fRenderState(NULL),
 	fRowIterator(NULL),
 	fRowCells(NULL),
+	fKeyEncoder(NULL),
+	fKeyEvent(NULL),
 	fLocker("GhosttyVT"),
 	fShell(NULL),
 	fBuffer(NULL),
@@ -110,6 +112,20 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 		return B_NO_MEMORY;
 	}
 
+	result = ghostty_key_encoder_new(NULL, &fKeyEncoder);
+	if (result != GHOSTTY_SUCCESS || fKeyEncoder == NULL) {
+		fKeyEncoder = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
+	result = ghostty_key_event_new(NULL, &fKeyEvent);
+	if (result != GHOSTTY_SUCCESS || fKeyEvent == NULL) {
+		fKeyEvent = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
 	_InstallCallbacks();
 
 	if (scrollbackLines > 0) {
@@ -125,6 +141,14 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 void
 GhosttyVT::Free()
 {
+	if (fKeyEvent != NULL) {
+		ghostty_key_event_free(fKeyEvent);
+		fKeyEvent = NULL;
+	}
+	if (fKeyEncoder != NULL) {
+		ghostty_key_encoder_free(fKeyEncoder);
+		fKeyEncoder = NULL;
+	}
 	if (fRowCells != NULL) {
 		ghostty_render_state_row_cells_free(fRowCells);
 		fRowCells = NULL;
@@ -299,6 +323,23 @@ GhosttyVT::GetMode(GhosttyMode mode) const
 	config.value = false;
 	bool result = ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
 		&config) == GHOSTTY_SUCCESS && config.value;
+	fLocker.Unlock();
+
+	return result;
+}
+
+
+bool
+GhosttyVT::KittyKeyboardEnabled() const
+{
+	if (fTerminal == NULL)
+		return false;
+
+	fLocker.Lock();
+	GhosttyKittyKeyFlags flags = GHOSTTY_KITTY_KEY_DISABLED;
+	bool result = ghostty_terminal_get(fTerminal,
+		GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &flags)
+			== GHOSTTY_SUCCESS && flags != GHOSTTY_KITTY_KEY_DISABLED;
 	fLocker.Unlock();
 
 	return result;
@@ -819,4 +860,49 @@ GhosttyVT::_ReadHyperlinkUri(int32 screenY, int32 column, BString& uri)
 
 	free(buffer);
 	return result == GHOSTTY_SUCCESS && length > 0;
+}
+
+
+// Key encoding
+
+size_t
+GhosttyVT::EncodeKey(GhosttyKey key, GhosttyMods mods,
+	GhosttyMods consumedMods, const char* utf8, size_t utf8Len,
+	uint32_t unshiftedCodepoint, uint8_t* buffer, size_t bufferLen)
+{
+	if (fTerminal == NULL || fKeyEncoder == NULL || fKeyEvent == NULL)
+		return 0;
+
+	// Sync the encoder with the terminal's current modes and Kitty flags.
+	Lock();
+	ghostty_key_encoder_set_from_terminal(fKeyEncoder, fTerminal);
+	Unlock();
+
+	// Keep the old GhostTerminal behavior for Alt: plain Alt does not get an
+	// ESC prefix (the Option-as-Meta preference is handled separately in
+	// TermView). Mode 1036 (alt_esc_prefix) defaults to on in the terminal,
+	// so override it here.
+	bool altEscPrefix = false;
+	ghostty_key_encoder_set(fKeyEncoder,
+		GHOSTTY_KEY_ENCODER_OPT_ALT_ESC_PREFIX, &altEscPrefix);
+
+	ghostty_key_event_set_action(fKeyEvent, GHOSTTY_KEY_ACTION_PRESS);
+	ghostty_key_event_set_key(fKeyEvent, key);
+	ghostty_key_event_set_mods(fKeyEvent, mods);
+	ghostty_key_event_set_consumed_mods(fKeyEvent, consumedMods);
+	GhosttyString utf8String;
+	utf8String.ptr = (const uint8_t*)utf8;
+	utf8String.len = utf8Len;
+	ghostty_key_event_set_utf8(fKeyEvent, utf8String);
+	ghostty_key_event_set_unshifted_codepoint(fKeyEvent,
+		unshiftedCodepoint);
+
+	size_t written = 0;
+	GhosttyResult result = ghostty_key_encoder_encode(fKeyEncoder, fKeyEvent,
+		buffer, bufferLen, &written);
+	if (result == GHOSTTY_SUCCESS)
+		return written;
+	if (result == GHOSTTY_OUT_OF_SPACE)
+		return written;
+	return 0;
 }

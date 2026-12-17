@@ -69,6 +69,7 @@ public:
 			bool				IsAlternateScreenActive() const;
 			void				GetTitle(BString& title) const;
 			bool				GetMode(GhosttyMode mode) const;
+			bool				KittyKeyboardEnabled() const;
 			int32				CursorStyle() const
 									{ return fCursorStyle; }
 
@@ -79,6 +80,17 @@ public:
 									BString& uri);
 			bool				HyperlinkSpan(int32 row, int32 column,
 									BString& uri, int32& startX, int32& endX);
+
+			// Key encoding (legacy xterm encoding, or the Kitty keyboard
+			// protocol when the running program has enabled it). Encodes one
+			// key press and returns the number of bytes written into `buffer`
+			// (or the required size if the buffer is too small). 0 means the
+			// key produces no output.
+			size_t				EncodeKey(GhosttyKey key, GhosttyMods mods,
+									GhosttyMods consumedMods,
+									const char* utf8, size_t utf8Len,
+									uint32_t unshiftedCodepoint,
+									uint8_t* buffer, size_t bufferLen);
 
 			// Locking
 			void				Lock();
@@ -104,6 +116,8 @@ private:
 			GhosttyRenderState	fRenderState;
 			GhosttyRenderStateRowIterator fRowIterator;
 			GhosttyRenderStateRowCells fRowCells;
+			GhosttyKeyEncoder	fKeyEncoder;
+			GhosttyKeyEvent		fKeyEvent;
 			mutable BLocker		fLocker;
 			Shell*				fShell;
 			TerminalBuffer*		fBuffer;
