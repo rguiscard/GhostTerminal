@@ -54,6 +54,7 @@
 #include "Colors.h"
 #include "InlineInput.h"
 #include "PrefHandler.h"
+#include "GhosttyVT.h"
 #include "Shell.h"
 #include "ShellParameters.h"
 #include "TermApp.h"
@@ -1902,6 +1903,8 @@ TermView::MessageReceived(BMessage *message)
 		case MSG_TERMINAL_BUFFER_CHANGED:
 		{
 			TextBufferSyncLocker _(this);
+			if (fShell != NULL && fShell->Ghostty() != NULL)
+				fShell->Ghostty()->Update(fTextBuffer);
 			_SynchronizeWithTextBuffer(0, -1);
 			break;
 		}

@@ -247,6 +247,13 @@ TerminalBuffer::NotifyListener()
 }
 
 
+void
+TerminalBuffer::NotifyBufferChanged()
+{
+	NotifyListener();
+}
+
+
 status_t
 TerminalBuffer::ResizeTo(int32 width, int32 height)
 {

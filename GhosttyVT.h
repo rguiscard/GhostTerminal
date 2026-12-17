@@ -55,6 +55,11 @@ public:
 									rgb_color background, rgb_color cursor);
 			void				SetCursorStyle(int32 style, bool blink);
 
+			// Render bridge: update the render state from the terminal and
+			// populate the given TerminalBuffer screen, cursor and modes.
+			// Called on the window thread.
+			void				Update(TerminalBuffer* buffer);
+
 			// Accessors
 			inline GhosttyTerminal
 								Handle() const { return fTerminal; }
@@ -74,9 +79,15 @@ public:
 
 private:
 			void				_InstallCallbacks();
+			void				_SyncModes(TerminalBuffer* buffer);
+			void				_ConvertStyle(const GhosttyStyle& style,
+									Attributes& attributes) const;
 
 private:
 			GhosttyTerminal		fTerminal;
+			GhosttyRenderState	fRenderState;
+			GhosttyRenderStateRowIterator fRowIterator;
+			GhosttyRenderStateRowCells fRowCells;
 			BLocker				fLocker;
 			Shell*				fShell;
 			TerminalBuffer*		fBuffer;

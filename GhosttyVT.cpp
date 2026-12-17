@@ -8,6 +8,8 @@
 
 #include "GhosttyVT.h"
 
+#include <limits.h>
+#include <new>
 #include <stdio.h>
 #include <string.h>
 
@@ -51,6 +53,9 @@ onTitleChanged(GhosttyTerminal terminal, void* userdata)
 GhosttyVT::GhosttyVT()
 	:
 	fTerminal(NULL),
+	fRenderState(NULL),
+	fRowIterator(NULL),
+	fRowCells(NULL),
 	fLocker("GhosttyVT"),
 	fShell(NULL),
 	fBuffer(NULL)
@@ -81,6 +86,27 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 		return B_NO_MEMORY;
 	}
 
+	result = ghostty_render_state_new(NULL, &fRenderState);
+	if (result != GHOSTTY_SUCCESS || fRenderState == NULL) {
+		fRenderState = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
+	result = ghostty_render_state_row_iterator_new(NULL, &fRowIterator);
+	if (result != GHOSTTY_SUCCESS || fRowIterator == NULL) {
+		fRowIterator = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
+	result = ghostty_render_state_row_cells_new(NULL, &fRowCells);
+	if (result != GHOSTTY_SUCCESS || fRowCells == NULL) {
+		fRowCells = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
 	_InstallCallbacks();
 
 	if (scrollbackLines > 0) {
@@ -96,6 +122,18 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 void
 GhosttyVT::Free()
 {
+	if (fRowCells != NULL) {
+		ghostty_render_state_row_cells_free(fRowCells);
+		fRowCells = NULL;
+	}
+	if (fRowIterator != NULL) {
+		ghostty_render_state_row_iterator_free(fRowIterator);
+		fRowIterator = NULL;
+	}
+	if (fRenderState != NULL) {
+		ghostty_render_state_free(fRenderState);
+		fRenderState = NULL;
+	}
 	if (fTerminal != NULL) {
 		ghostty_terminal_free(fTerminal);
 		fTerminal = NULL;
@@ -285,4 +323,313 @@ GhosttyVT::_OnTitleChanged()
 	BString title;
 	GetTitle(title);
 	fBuffer->SetTitle(title.String());
+}
+
+
+// Render bridge
+
+void
+GhosttyVT::Update(TerminalBuffer* buffer)
+{
+	if (fTerminal == NULL || fRenderState == NULL || fRowIterator == NULL
+		|| fRowCells == NULL || buffer == NULL) {
+		return;
+	}
+
+	// begin_update needs terminal access; end_update only touches the render
+	// state, so the lock is held for the begin phase only.
+	Lock();
+	ghostty_render_state_begin_update(fRenderState, fTerminal);
+	Unlock();
+	ghostty_render_state_end_update(fRenderState);
+
+	GhosttyRenderStateDirty dirty = GHOSTTY_RENDER_STATE_DIRTY_FALSE;
+	if (ghostty_render_state_get(fRenderState,
+			GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty) != GHOSTTY_SUCCESS) {
+		return;
+	}
+	if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE)
+		return;
+
+	uint16_t cols = 0;
+	uint16_t rows = 0;
+	ghostty_render_state_get(fRenderState, GHOSTTY_RENDER_STATE_DATA_COLS,
+		&cols);
+	ghostty_render_state_get(fRenderState, GHOSTTY_RENDER_STATE_DATA_ROWS,
+		&rows);
+
+	buffer->BridgeSetAlternateScreen(IsAlternateScreenActive());
+	_SyncModes(buffer);
+
+	// Populate the row iterator for this frame.
+	ghostty_render_state_get(fRenderState,
+		GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &fRowIterator);
+
+	TerminalCell* cells = new(std::nothrow) TerminalCell[cols];
+	if (cells == NULL)
+		return;
+
+	int32 dirtyTop = INT32_MAX;
+	int32 dirtyBottom = -1;
+
+	while (ghostty_render_state_row_iterator_next(fRowIterator)) {
+		int32 viewportY = -1;
+		ghostty_render_state_row_get(fRowIterator,
+			GHOSTTY_RENDER_STATE_ROW_DATA_VIEWPORT_Y, &viewportY);
+		if (viewportY < 0 || viewportY >= rows)
+			continue;
+
+		ghostty_render_state_row_get(fRowIterator,
+			GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &fRowCells);
+
+		int32 length = 0;
+		for (uint16_t x = 0; x < cols; x++) {
+			if (ghostty_render_state_row_cells_select(fRowCells, x)
+					!= GHOSTTY_SUCCESS) {
+				break;
+			}
+
+			GhosttyStyle style;
+			ghostty_render_state_row_cells_get(fRowCells,
+				GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
+
+			uint8_t utf8[16];
+			GhosttyBuffer graphemes = { utf8, sizeof(utf8), 0 };
+			GhosttyResult result = ghostty_render_state_row_cells_get(
+				fRowCells,
+				GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8,
+				&graphemes);
+
+			GhosttyCell rawCell = 0;
+			ghostty_render_state_row_cells_get(fRowCells,
+				GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &rawCell);
+			GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+			ghostty_cell_get(rawCell, GHOSTTY_CELL_DATA_WIDE, &wide);
+
+			TerminalCell& cell = cells[x];
+			cell.character = kNonCharacter;
+			cell.attributes = Attributes();
+			_ConvertStyle(style, cell.attributes);
+
+			if (result == GHOSTTY_SUCCESS && graphemes.len > 0) {
+				cell.character = UTF8Char((const char*)utf8,
+					graphemes.len > 4 ? 4 : (int32)graphemes.len);
+			}
+
+			if (wide == GHOSTTY_CELL_WIDE_WIDE) {
+				cell.attributes.state |= A_WIDTH;
+			}
+
+			length = x + 1;
+		}
+
+		buffer->BridgeSetLine(viewportY, cells, length, false);
+
+		if (viewportY < dirtyTop)
+			dirtyTop = viewportY;
+		if (viewportY > dirtyBottom)
+			dirtyBottom = viewportY;
+	}
+
+	delete[] cells;
+
+	// Cursor
+	uint16_t cursorX = 0;
+	uint16_t cursorY = 0;
+	GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(
+		GhosttyRenderStateCursor);
+	if (ghostty_render_state_get(fRenderState,
+			GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor) == GHOSTTY_SUCCESS
+		&& cursor.viewport_has_value) {
+		cursorX = cursor.viewport_x;
+		cursorY = cursor.viewport_y;
+	}
+	buffer->BridgeSetCursor(cursorX, cursorY);
+
+	// Mark dirty lines for TermView to redraw.
+	if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL) {
+		buffer->BridgeMarkDirty(0, rows - 1, true);
+	} else if (dirtyTop <= dirtyBottom) {
+		buffer->BridgeMarkDirty(dirtyTop, dirtyBottom, false);
+	}
+
+	ghostty_render_state_clean(fRenderState);
+}
+
+
+void
+GhosttyVT::_SyncModes(TerminalBuffer* buffer)
+{
+	if (fTerminal == NULL || buffer == NULL)
+		return;
+
+	struct ModeMap {
+		GhosttyMode mode;
+		uint32 flag;
+		bool reset;	// true: flag means "mode disabled"
+	};
+
+	static const ModeMap kModeMap[] = {
+		{ GHOSTTY_MODE_CURSOR_VISIBLE,		MODE_CURSOR_HIDDEN, true },
+		{ GHOSTTY_MODE_CURSOR_BLINKING,		MODE_CURSOR_BLINKING, false },
+		{ GHOSTTY_MODE_BRACKETED_PASTE,		MODE_BRACKETED_PASTE, false },
+		{ GHOSTTY_MODE_CURSOR_KEYS,			MODE_APPLICATION_CURSOR_KEYS, false },
+		{ GHOSTTY_MODE_LINEFEED,			MODE_LINEFEED_NEWLINE, false },
+		{ GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL,
+											MODE_ALTERNATE_SCROLL, false },
+	};
+
+	for (size_t i = 0; i < sizeof(kModeMap) / sizeof(kModeMap[0]); i++) {
+		GhosttyTerminalModeConfig config;
+		config.mode = kModeMap[i].mode;
+		config.value = false;
+		if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
+				&config) != GHOSTTY_SUCCESS) {
+			continue;
+		}
+
+		bool enabled = kModeMap[i].reset ? !config.value : config.value;
+		if (enabled)
+			buffer->SetMode(kModeMap[i].flag);
+		else
+			buffer->ResetMode(kModeMap[i].flag);
+	}
+
+	// Reverse video mode is not one of the MODE_* flags; it lives on the
+	// buffer directly.
+	GhosttyTerminalModeConfig reverseConfig;
+	reverseConfig.mode = GHOSTTY_MODE_REVERSE_COLORS;
+	reverseConfig.value = false;
+	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
+			&reverseConfig) == GHOSTTY_SUCCESS) {
+		buffer->SetScreenReverseVideoMode(reverseConfig.value);
+	}
+
+	// Mouse mode / protocol
+	bool mouseTracking = false;
+	ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
+		&mouseTracking);
+
+	MouseMode mouseMode = MOUSE_MODE_OFF;
+	GhosttyTerminalModeConfig config;
+	config.mode = GHOSTTY_MODE_MOUSE_EVENT_X10;
+	config.value = false;
+	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
+			&config) == GHOSTTY_SUCCESS && config.value) {
+		mouseMode = MOUSE_MODE_X10;
+	}
+	config.mode = GHOSTTY_MODE_MOUSE_EVENT_NORMAL;
+	config.value = false;
+	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
+			&config) == GHOSTTY_SUCCESS && config.value) {
+		mouseMode = MOUSE_MODE_NORMAL;
+	}
+	config.mode = GHOSTTY_MODE_MOUSE_EVENT_BUTTON;
+	config.value = false;
+	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
+			&config) == GHOSTTY_SUCCESS && config.value) {
+		mouseMode = MOUSE_MODE_BUTTON_EVENT;
+	}
+	config.mode = GHOSTTY_MODE_MOUSE_EVENT_ANY;
+	config.value = false;
+	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
+			&config) == GHOSTTY_SUCCESS && config.value) {
+		mouseMode = MOUSE_MODE_ANY_EVENT;
+	}
+	if (!mouseTracking && mouseMode == MOUSE_MODE_OFF)
+		buffer->SetMouseMode(MOUSE_MODE_OFF);
+	else
+		buffer->SetMouseMode(mouseMode);
+
+	MouseProtocol protocol = MOUSE_PROTOCOL_X10;
+	config.mode = GHOSTTY_MODE_MOUSE_FORMAT_UTF8;
+	config.value = false;
+	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
+			&config) == GHOSTTY_SUCCESS && config.value) {
+		protocol = MOUSE_PROTOCOL_UTF8;
+	}
+	config.mode = GHOSTTY_MODE_MOUSE_FORMAT_SGR;
+	config.value = false;
+	if (ghostty_terminal_get(fTerminal, GHOSTTY_TERMINAL_DATA_MODE,
+			&config) == GHOSTTY_SUCCESS && config.value) {
+		protocol = MOUSE_PROTOCOL_SGR;
+	}
+	buffer->SetMouseProtocol(protocol);
+}
+
+
+void
+GhosttyVT::_ConvertStyle(const GhosttyStyle& style,
+	Attributes& attributes) const
+{
+	if (style.flags & GHOSTTY_STYLE_FLAG_BOLD)
+		attributes.state |= BOLD;
+	if (style.flags & GHOSTTY_STYLE_FLAG_INVERSE)
+		attributes.state |= INVERSE;
+	if (style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)
+		attributes.state |= HIDDEN;
+	if (style.flags & GHOSTTY_STYLE_FLAG_OVERLINE)
+		attributes.state |= OVERLINE;
+
+	int underline = GHOSTTY_STYLE_UNDERLINE(style);
+	if (underline != GHOSTTY_SGR_UNDERLINE_NONE) {
+		switch (underline) {
+			case GHOSTTY_SGR_UNDERLINE_SINGLE:
+				attributes.SetUnder(SINGLE_UNDERLINE);
+				break;
+			case GHOSTTY_SGR_UNDERLINE_DOUBLE:
+				attributes.SetUnder(DOUBLE_UNDERLINE);
+				break;
+			case GHOSTTY_SGR_UNDERLINE_CURLY:
+				attributes.SetUnder(CURLY_UNDERLINE);
+				break;
+			case GHOSTTY_SGR_UNDERLINE_DOTTED:
+				attributes.SetUnder(DOTTED_UNDERLINE);
+				break;
+			case GHOSTTY_SGR_UNDERLINE_DASHED:
+				attributes.SetUnder(DASHED_UNDERLINE);
+				break;
+			default:
+				attributes.SetUnder(SINGLE_UNDERLINE);
+				break;
+		}
+	}
+
+	switch (style.fg_color.tag) {
+		case GHOSTTY_STYLE_COLOR_RGB:
+			attributes.SetDirectForeground(style.fg_color.value.rgb.r,
+				style.fg_color.value.rgb.g, style.fg_color.value.rgb.b);
+			break;
+		case GHOSTTY_STYLE_COLOR_PALETTE:
+			attributes.SetIndexedForeground(style.fg_color.value.palette);
+			break;
+		default:
+			break;
+	}
+
+	switch (style.bg_color.tag) {
+		case GHOSTTY_STYLE_COLOR_RGB:
+			attributes.SetDirectBackground(style.bg_color.value.rgb.r,
+				style.bg_color.value.rgb.g, style.bg_color.value.rgb.b);
+			break;
+		case GHOSTTY_STYLE_COLOR_PALETTE:
+			attributes.SetIndexedBackground(style.bg_color.value.palette);
+			break;
+		default:
+			break;
+	}
+
+	switch (style.underline_color.tag) {
+		case GHOSTTY_STYLE_COLOR_RGB:
+			attributes.SetDirectUnderline(style.underline_color.value.rgb.r,
+				style.underline_color.value.rgb.g,
+				style.underline_color.value.rgb.b);
+			break;
+		case GHOSTTY_STYLE_COLOR_PALETTE:
+			attributes.SetIndexedUnderline(
+				style.underline_color.value.palette);
+			break;
+		default:
+			break;
+	}
 }

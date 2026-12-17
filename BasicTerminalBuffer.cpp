@@ -1976,3 +1976,69 @@ BasicTerminalBuffer::InsertLastChar()
 }
 
 #endif
+
+
+// #pragma mark - Bridge API (GhosttyVT)
+
+
+void
+BasicTerminalBuffer::BridgeSetAlternateScreen(bool alternate)
+{
+	fAlternateScreenActive = alternate;
+}
+
+
+void
+BasicTerminalBuffer::BridgeSetLine(int32 row, const TerminalCell* cells,
+	int32 length, bool softBreak)
+{
+	if (row < 0 || row >= fHeight)
+		return;
+
+	TerminalLine* line = _LineAt(row);
+	if (length < 0)
+		length = 0;
+	if (length > fWidth)
+		length = fWidth;
+
+	line->length = (uint16)length;
+	line->softBreak = softBreak;
+
+	for (int32 i = 0; i < length; i++)
+		line->cells[i] = cells[i];
+
+	// Pad the rest of the line with non-characters so a stale longer line
+	// doesn't linger.
+	for (int32 i = length; i < fWidth; i++) {
+		line->cells[i].character = kNonCharacter;
+		line->cells[i].attributes = Attributes();
+	}
+}
+
+
+void
+BasicTerminalBuffer::BridgeSetCursor(int32 x, int32 y)
+{
+	fCursor.SetTo(x, y);
+}
+
+
+void
+BasicTerminalBuffer::BridgeMarkDirty(int32 top, int32 bottom,
+	bool invalidateAll)
+{
+	if (invalidateAll) {
+		_InvalidateAll();
+		return;
+	}
+
+	if (top <= bottom)
+		_Invalidate(top, bottom);
+}
+
+
+void
+BasicTerminalBuffer::BridgeClearScreen()
+{
+	_ClearLines(0, fHeight - 1);
+}

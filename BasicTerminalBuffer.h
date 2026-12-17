@@ -194,6 +194,17 @@ public:
 			void				ClearAllTabStops();
 			status_t			SetDefaultTabStops(int32 width);
 
+			// Bridge API used by GhosttyVT to populate the screen from
+			// libghostty's render state.
+			void				BridgeSetAlternateScreen(bool alternate);
+			void				BridgeSetLine(int32 row,
+									const TerminalCell* cells, int32 length,
+									bool softBreak);
+			void				BridgeSetCursor(int32 x, int32 y);
+			void				BridgeMarkDirty(int32 top, int32 bottom,
+									bool invalidateAll);
+			void				BridgeClearScreen();
+
 protected:
 	virtual	void				NotifyListener();
 

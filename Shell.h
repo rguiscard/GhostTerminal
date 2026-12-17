@@ -62,6 +62,9 @@ public:
 	virtual	status_t			AttachBuffer(TerminalBuffer* buffer);
 	virtual void				DetachBuffer();
 
+			GhosttyVT*			Ghostty() const
+									{ return fGhostty; }
+
 private:
 			status_t			_Spawn(int row, int col,
 									const ShellParameters& parameters);

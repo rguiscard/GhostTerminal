@@ -136,6 +136,9 @@ TermParse::PtyReader()
 			fVT->Write(buf, (size_t)nread);
 			fVT->Unlock();
 		}
+
+		if (fBuffer != NULL)
+			fBuffer->NotifyBufferChanged();
 	}
 
 	return B_OK;

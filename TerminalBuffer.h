@@ -55,6 +55,7 @@ public:
 									return mouseProtocol == fMouseProtocol; };
 
 			void				NotifyQuit(int32 reason);
+			void				NotifyBufferChanged();
 
 	virtual	status_t			ResizeTo(int32 width, int32 height);
 	virtual	status_t			ResizeTo(int32 width, int32 height,
