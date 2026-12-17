@@ -1091,9 +1091,12 @@ TermView::_Deactivate()
 
 
 //! Draw part of a line in the given view.
+//! \a flags controls what is drawn: kDrawBackground fills the cell
+//! background, kDrawText draws the glyph (and underline/overline).
 void
 TermView::_DrawLinePart(float x1, float y1, Attributes attr,
-	char *buf, int32 width, Highlight* highlight, bool cursor, BView *inView)
+	char *buf, int32 width, Highlight* highlight, bool cursor, BView *inView,
+	uint32 flags)
 {
 	if (highlight != NULL)
 		attr.state = highlight->Highlighter()->AdjustTextAttributes(attr.state);
@@ -1134,9 +1137,14 @@ TermView::_DrawLinePart(float x1, float y1, Attributes attr,
 	}
 
 	// Fill color at Background color and set low color.
-	inView->SetHighColor(rgb_back);
-	inView->FillRect(BRect(x1, y1, x2 - 1, y2 - 1));
-	inView->SetLowColor(rgb_back);
+	if (flags & kDrawBackground) {
+		inView->SetHighColor(rgb_back);
+		inView->FillRect(BRect(x1, y1, x2 - 1, y2 - 1));
+		inView->SetLowColor(rgb_back);
+	}
+
+	if (!(flags & kDrawText))
+		return;
 
 	if (attr.IsHidden())
 		return;
@@ -1212,6 +1220,14 @@ TermView::_DrawLinePart(float x1, float y1, Attributes attr,
 	inView->MovePenTo(x1, y1 + fFontAscent);
 	inView->DrawString((char *)buf);
 	inView->SetDrawingMode(B_OP_COPY);
+	{
+		FILE* f = fopen("/tmp/ghostty-draw-debug.txt", "a");
+		if (f != NULL) {
+			fprintf(f, "    text x=%f y=%f '%.*s'\n", (double)x1,
+				(double)y1, (int)width, buf);
+			fclose(f);
+		}
+	}
 }
 
 
@@ -1414,36 +1430,33 @@ TermView::_ImageBitmapFor(GhosttyVT* ghostty, int32 imageID, uint64 generation)
 
 
 void
-TermView::_DrawImages()
+TermView::_DrawImages(int32 layer)
 {
 	const TerminalImagePlacement* placements = fTextBuffer->Images();
 	int32 count = fTextBuffer->ImageCount();
-	if (placements == NULL || count <= 0) {
-		if (fImageCacheCount > 0)
-			_ClearImageCache();
+	if (placements == NULL || count <= 0)
 		return;
-	}
 
 	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
 	if (ghostty == NULL)
 		return;
 
-	// Order the placements by layer, then z (stable enough for our needs).
+	// Order this layer's placements by z (small list, insertion sort).
 	int32 order[kMaxImagePlacements];
 	int32 orderCount = 0;
-	for (int32 i = 0; i < count && i < kMaxImagePlacements; i++)
-		order[orderCount++] = i;
+	for (int32 i = 0; i < count && i < kMaxImagePlacements; i++) {
+		if (placements[i].layer == layer)
+			order[orderCount++] = i;
+	}
 
-	for (int32 i = 0; i < orderCount; i++) {
-		for (int32 j = i + 1; j < orderCount; j++) {
-			const TerminalImagePlacement& a = placements[order[i]];
-			const TerminalImagePlacement& b = placements[order[j]];
-			if (b.layer < a.layer || (b.layer == a.layer && b.z < a.z)) {
-				int32 t = order[i];
-				order[i] = order[j];
-				order[j] = t;
-			}
+	for (int32 i = 1; i < orderCount; i++) {
+		int32 current = order[i];
+		int32 j = i - 1;
+		while (j >= 0 && placements[order[j]].z > placements[current].z) {
+			order[j + 1] = order[j];
+			j--;
 		}
+		order[j + 1] = current;
 	}
 
 	for (int32 k = 0; k < orderCount; k++) {
@@ -1477,8 +1490,18 @@ TermView::_DrawImages()
 		DrawBitmap(bitmap, src, dst);
 		SetDrawingMode(B_OP_COPY);
 	}
+}
 
-	// Drop cache entries no longer referenced by any placement.
+
+void
+TermView::_PruneImageCache()
+{
+	if (fImageCacheCount == 0)
+		return;
+
+	const TerminalImagePlacement* placements = fTextBuffer->Images();
+	int32 count = fTextBuffer->ImageCount();
+
 	int32 keep = 0;
 	for (int32 i = 0; i < fImageCacheCount; i++) {
 		bool used = false;
@@ -1630,6 +1653,88 @@ TermView::DetachedFromWindow()
 
 
 void
+TermView::_DrawRows(int32 x1, int32 y1, int32 x2, int32 y2, uint32 flags)
+{
+	if (x1 > x2 || y1 > y2)
+		return;
+
+	Attributes attr;
+
+	for (int32 j = y1; j <= y2; j++) {
+		int32 k = x1;
+		char buf[fColumns * 4 + 1];
+
+		if (fTextBuffer->IsFullWidthChar(j, k))
+			k--;
+
+		if (k < 0)
+			k = 0;
+
+		for (int32 i = k; i <= x2;) {
+			int32 lastColumn = x2;
+			Highlight* highlight = _CheckHighlightRegion(j, i, lastColumn);
+				// This will clip lastColumn to the selection start or end
+				// to ensure the selection is not drawn at the same time as
+				// something else
+			int32 count = fTextBuffer->GetString(j, i,
+				lastColumn, buf, attr);
+
+			if (count == 0) {
+				if (flags & kDrawBackground) {
+					// No chars to draw : we just fill the rectangle with
+					// the back color of the last char at the left
+					int nextColumn = lastColumn + 1;
+					BRect rect(fFontWidth * i, _LineOffset(j),
+						fFontWidth * nextColumn - 1, 0);
+					rect.bottom = rect.top + fFontHeight - 1;
+
+					rgb_color rgb_back = highlight != NULL
+						? highlight->Highlighter()->BackgroundColor()
+						: fTextBuffer->IsScreenReverseVideoMode()
+							? fTextForeColor : fTextBackColor;
+
+					uint32 nextCount = 0;
+					fTextBuffer->GetCellAttributes(j, i, attr, nextCount);
+					rect.right = rect.left + fFontWidth * nextCount - 1;
+					nextColumn = i + nextCount;
+
+					if (attr.IsBackSet())
+						rgb_back = fTextBuffer->IsScreenReverseVideoMode()
+							? attr.BackgroundColor(fTextBuffer->Palette())
+							: attr.ForegroundColor(fTextBuffer->Palette());
+
+					SetHighColor(rgb_back);
+					FillRect(rect);
+
+					// Go on to the next block
+					i = nextColumn;
+					continue;
+				}
+
+				// No background pass: skip to the next block.
+				uint32 nextCount = 0;
+				fTextBuffer->GetCellAttributes(j, i, attr, nextCount);
+				i += nextCount > 0 ? nextCount : 1;
+				continue;
+			}
+
+			// Note: full-width characters GetString()-ed always
+			// with count 1, so this hardcoding is safe. From the other
+			// side - drawing the whole string with one call render the
+			// characters not aligned to cells grid - that looks much more
+			// inaccurate for full-width strings than for half-width ones.
+			if (attr.IsWidth())
+				count = FULL_WIDTH;
+
+			_DrawLinePart(fFontWidth * i, (int32)_LineOffset(j),
+				attr, buf, count, highlight, false, this, flags);
+			i += count;
+		}
+	}
+}
+
+
+void
 TermView::Draw(BRect updateRect)
 {
 	int32 x1 = (int32)(updateRect.left / fFontWidth);
@@ -1660,80 +1765,31 @@ TermView::Draw(BRect updateRect)
 		}
 	}
 
-	// draw the affected line parts
-	if (x1 <= x2) {
-		Attributes attr;
-
-		for (int32 j = y1; j <= y2; j++) {
-			int32 k = x1;
-			char buf[fColumns * 4 + 1];
-
-			if (fTextBuffer->IsFullWidthChar(j, k))
-				k--;
-
-			if (k < 0)
-				k = 0;
-
-			for (int32 i = k; i <= x2;) {
-				int32 lastColumn = x2;
-				Highlight* highlight = _CheckHighlightRegion(j, i, lastColumn);
-					// This will clip lastColumn to the selection start or end
-					// to ensure the selection is not drawn at the same time as
-					// something else
-				int32 count = fTextBuffer->GetString(j, i,
-					lastColumn, buf, attr);
-
-// debug_printf("  fTextBuffer->GetString(%ld, %ld, %ld) -> (%ld, \"%.*s\"), highlight: %p\n",
-// j, i, lastColumn, count, (int)count, buf, highlight);
-
-				if (count == 0) {
-					// No chars to draw : we just fill the rectangle with the
-					// back color of the last char at the left
-					int nextColumn = lastColumn + 1;
-					BRect rect(fFontWidth * i, _LineOffset(j),
-						fFontWidth * nextColumn - 1, 0);
-					rect.bottom = rect.top + fFontHeight - 1;
-
-					rgb_color rgb_back = highlight != NULL
-						? highlight->Highlighter()->BackgroundColor()
-						: fTextBuffer->IsScreenReverseVideoMode() ? fTextForeColor
-																  : fTextBackColor;
-
-					uint32 nextCount = 0;
-					fTextBuffer->GetCellAttributes(j, i, attr, nextCount);
-					rect.right = rect.left + fFontWidth * nextCount - 1;
-					nextColumn = i + nextCount;
-
-					if (attr.IsBackSet())
-						rgb_back = fTextBuffer->IsScreenReverseVideoMode()
-							? attr.BackgroundColor(fTextBuffer->Palette())
-							: attr.ForegroundColor(fTextBuffer->Palette());
-
-					SetHighColor(rgb_back);
-					rgb_back = HighColor();
-					FillRect(rect);
-
-					// Go on to the next block
-					i = nextColumn;
-					continue;
-				}
-
-				// Note: full-width characters GetString()-ed always
-				// with count 1, so this hardcoding is safe. From the other
-				// side - drawing the whole string with one call render the
-				// characters not aligned to cells grid - that looks much more
-				// inaccurate for full-width strings than for half-width ones.
-				if (attr.IsWidth())
-					count = FULL_WIDTH;
-
-				_DrawLinePart(fFontWidth * i, (int32)_LineOffset(j),
-					attr, buf, count, highlight, false, this);
-				i += count;
-			}
+	// Draw in layer order: below-background images, cell backgrounds,
+	// below-text images, text, above-text images.
+	{
+		FILE* f = fopen("/tmp/ghostty-draw-debug.txt", "a");
+		if (f != NULL) {
+			const TerminalImagePlacement* pl = fTextBuffer->Images();
+			int32 n = fTextBuffer->ImageCount();
+			fprintf(f, "Draw x1=%d y1=%d x2=%d y2=%d images=%d\n",
+				(int)x1, (int)y1, (int)x2, (int)y2, (int)n);
+			for (int32 i = 0; i < n; i++)
+				fprintf(f, "  img %d layer=%d z=%d\n", (int)i,
+					(int)pl[i].layer, (int)pl[i].z);
+			fclose(f);
 		}
 	}
+	_DrawImages(GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND);
 
-	_DrawImages();
+	_DrawRows(x1, y1, x2, y2, kDrawBackground);
+
+	_DrawImages(GHOSTTY_IMAGE_LAYER_BELOW_TEXT);
+
+	_DrawRows(x1, y1, x2, y2, kDrawText);
+
+	_DrawImages(GHOSTTY_IMAGE_LAYER_ABOVE_TEXT);
+	_PruneImageCache();
 
 	if (fInline && fInline->IsActive())
 		_DrawInlineMethodString();

@@ -211,12 +211,21 @@ private:
 			void				_Activate();
 			void				_Deactivate();
 
+			enum {
+				kDrawBackground	= 0x01,
+				kDrawText		= 0x02
+			};
+
 			void				_DrawLinePart(float x1, float y1, Attributes attr,
 									char* buffer, int32 width,
 									Highlight* highlight, bool cursor,
-									BView* inView);
+									BView* inView,
+									uint32 flags = kDrawBackground | kDrawText);
+			void				_DrawRows(int32 x1, int32 y1, int32 x2, int32 y2,
+									uint32 flags);
 			void				_DrawCursor();
-			void				_DrawImages();
+			void				_DrawImages(int32 layer);
+			void				_PruneImageCache();
 			void				_ClearImageCache();
 			BBitmap*			_ImageBitmapFor(GhosttyVT* ghostty,
 									int32 imageID, uint64 generation);
