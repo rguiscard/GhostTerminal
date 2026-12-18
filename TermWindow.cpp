@@ -218,7 +218,7 @@ TermWindow::TermWindow(const Arguments& args)
 	// apply the title settings
 	fTitle.pattern = args.Title();
 	if (fTitle.pattern.Length() == 0) {
-		fTitle.pattern = B_TRANSLATE_SYSTEM_NAME("Terminal");
+		fTitle.pattern = B_TRANSLATE_SYSTEM_NAME("Ghost Terminal");
 
 		if (id >= 0)
 			fTitle.pattern << " " << id + 1;

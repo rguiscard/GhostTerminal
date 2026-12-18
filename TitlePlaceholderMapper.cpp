@@ -92,8 +92,8 @@ WindowTitlePlaceholderMapper::MapPlaceholder(char placeholder, int64 number,
 {
 	switch (placeholder) {
 		case 'T':
-			// The Terminal application name for the current locale
-			_string = B_TRANSLATE_SYSTEM_NAME("Terminal");
+			// The application name for the current locale
+			_string = B_TRANSLATE_SYSTEM_NAME("Ghost Terminal");
 			return true;
 
 		case 'i':
