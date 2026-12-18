@@ -1240,3 +1240,19 @@ GhosttyVT::EncodeMouse(GhosttyMouseAction action, GhosttyMouseButton button,
 		return written;
 	return 0;
 }
+
+
+size_t
+GhosttyVT::EncodePaste(char* data, size_t len, bool bracketed,
+	uint8_t* buffer, size_t bufferLen)
+{
+	if (data == NULL || buffer == NULL)
+		return 0;
+
+	size_t written = 0;
+	GhosttyResult result = ghostty_paste_encode(data, len, bracketed,
+		buffer, bufferLen, &written);
+	if (result == GHOSTTY_SUCCESS)
+		return written;
+	return 0;
+}

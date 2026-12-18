@@ -918,18 +918,30 @@ TermView::Paste(BClipboard *clipboard)
 {
 	if (clipboard->Lock()) {
 		BMessage *clipMsg = clipboard->Data();
-		const char* text;
-		ssize_t numBytes;
+		const char* text = NULL;
+		ssize_t numBytes = 0;
 		if (clipMsg->FindData("text/plain", B_MIME_TYPE,
-				(const void**)&text, &numBytes) == B_OK ) {
-			bool useBracketedPaste = fTextBuffer->IsMode(MODE_BRACKETED_PASTE);
-			if (useBracketedPaste)
-				fShell->Write(BEGIN_BRACKETED_PASTE_CODE, strlen(BEGIN_BRACKETED_PASTE_CODE));
-
-			_WritePTY(text, numBytes);
-
-			if (useBracketedPaste)
-				fShell->Write(END_BRACKETED_PASTE_CODE, strlen(END_BRACKETED_PASTE_CODE));
+				(const void**)&text, &numBytes) == B_OK && numBytes > 0) {
+			// The encoder modifies the input in place, so work on a copy.
+			char* data = (char*)malloc(numBytes);
+			if (data != NULL) {
+				memcpy(data, text, numBytes);
+				uint8_t* encoded = (uint8_t*)malloc(numBytes + 12);
+				if (encoded != NULL) {
+					bool bracketed = fTextBuffer->IsMode(MODE_BRACKETED_PASTE);
+					GhosttyVT* ghostty = fShell != NULL
+						? fShell->Ghostty() : NULL;
+					size_t encodedLen = 0;
+					if (ghostty != NULL) {
+						encodedLen = ghostty->EncodePaste(data, numBytes,
+							bracketed, encoded, numBytes + 12);
+					}
+					if (encodedLen > 0)
+						_WritePTY((const char*)encoded, (int32)encodedLen);
+					free(encoded);
+				}
+				free(data);
+			}
 		}
 
 		clipboard->Unlock();

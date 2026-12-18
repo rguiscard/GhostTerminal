@@ -130,6 +130,17 @@ public:
 									bool anyButtonPressed,
 									uint8_t* buffer, size_t bufferLen);
 
+			// Paste encoding: replaces unsafe control bytes with spaces,
+			// wraps the text in bracketed-paste sequences when `bracketed`
+			// is true, and converts newlines when it is not. `data` is
+			// modified in place; the encoded result is written into
+			// `buffer` (which must be at least `len` + 12 bytes). Returns
+			// the number of bytes written, or 0 if there was nothing to
+			// paste.
+			size_t				EncodePaste(char* data, size_t len,
+									bool bracketed, uint8_t* buffer,
+									size_t bufferLen);
+
 			// Locking
 			void				Lock();
 			void				Unlock();

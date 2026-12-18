@@ -73,9 +73,6 @@
 #define PAGE_UP_KEY_CODE "\033[5~"
 #define PAGE_DOWN_KEY_CODE "\033[6~"
 
-#define BEGIN_BRACKETED_PASTE_CODE "\033[200~"
-#define END_BRACKETED_PASTE_CODE "\033[201~"
-
 //#define IS_DOWN_KEY(x) (info.key_states[(x) / 8] & key_state_table[(x) % 8])
 #define IS_DOWN_KEY(x) \
 (info.key_states[(x) >> 3] & (1 << (7 - ((x) % 8))))
