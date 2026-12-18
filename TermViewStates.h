@@ -14,6 +14,7 @@
 #define TERMVIEW_STATES_H
 
 
+#include "GhosttyVT.h"
 #include "HyperLink.h"
 #include "TerminalCharClassifier.h"
 #include "TermView.h"
@@ -174,6 +175,11 @@ private:
 private:
 			HyperLink			fLink;
 };
+
+
+// Haiku modifier/button bit masks to libghostty-vt input types.
+GhosttyMods _HaikuModsToGhosttyMods(int32 mod);
+GhosttyMouseButton _HaikuButtonsToGhosttyButton(int32 buttons);
 
 
 #endif // TERMVIEW_STATES_H

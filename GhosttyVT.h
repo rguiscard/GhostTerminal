@@ -114,6 +114,20 @@ public:
 									uint32_t unshiftedCodepoint,
 									uint8_t* buffer, size_t bufferLen);
 
+			// Mouse encoding using the terminal's current mouse tracking
+			// mode and output format. `x`/`y` are surface (view) pixel
+			// coordinates. `button` may be GHOSTTY_MOUSE_BUTTON_UNKNOWN for
+			// motion with no button held. `anyButtonPressed` should reflect
+			// the button state for the event (used for out-of-viewport
+			// motion). Returns the number of bytes written into `buffer`
+			// (or the required size if the buffer is too small). 0 means the
+			// event produces no output (e.g. mouse reporting is disabled).
+			size_t				EncodeMouse(GhosttyMouseAction action,
+									GhosttyMouseButton button,
+									GhosttyMods mods, float x, float y,
+									bool anyButtonPressed,
+									uint8_t* buffer, size_t bufferLen);
+
 			// Locking
 			void				Lock();
 			void				Unlock();
@@ -141,6 +155,10 @@ private:
 			mutable GhosttyRenderStateImageIterator fImageIterator;
 			GhosttyKeyEncoder	fKeyEncoder;
 			GhosttyKeyEvent		fKeyEvent;
+			GhosttyMouseEncoder	fMouseEncoder;
+			GhosttyMouseEvent	fMouseEvent;
+			uint32				fCellWidthPx;
+			uint32				fCellHeightPx;
 			mutable BLocker		fLocker;
 			Shell*				fShell;
 			TerminalBuffer*		fBuffer;

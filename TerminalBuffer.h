@@ -46,7 +46,6 @@ public:
 								Palette() const { return fColorsPalette; }
 
 			bool				IsMouseMode(MouseMode mouseMode) const;
-			bool				IsMouseProtocol(MouseProtocol mouseProtocol) const;
 
 			void				NotifyQuit(int32 reason);
 			void				NotifyBufferChanged();

@@ -162,7 +162,7 @@ TermView::StandardBaseState::_StandardMouseMoved(BPoint where, int32 modifiers)
 
 	TermPos clickPos = fView->_ConvertToTerminal(where);
 	if (fView->fPrevPos.x != clickPos.x || fView->fPrevPos.y != clickPos.y) {
-		fView->_SendMouseEvent(fView->fMouseButtons, modifiers, clickPos.x, clickPos.y, true,
+		fView->_SendMouseEvent(where, fView->fMouseButtons, modifiers, true,
 			false);
 	}
 	fView->fPrevPos = clickPos;
@@ -277,7 +277,7 @@ _HaikuKeyToGhosttyKey(int32 key, const char* bytes, int32 numBytes,
 }
 
 
-static GhosttyMods
+GhosttyMods
 _HaikuModsToGhosttyMods(int32 mod)
 {
 	GhosttyMods mods = 0;
@@ -294,6 +294,21 @@ _HaikuModsToGhosttyMods(int32 mod)
 	if ((mod & B_NUM_LOCK) != 0)
 		mods |= GHOSTTY_MODS_NUM_LOCK;
 	return mods;
+}
+
+
+GhosttyMouseButton
+_HaikuButtonsToGhosttyButton(int32 buttons)
+{
+	// Haiku's button bits: primary = left, tertiary = middle,
+	// secondary = right.
+	if ((buttons & B_PRIMARY_MOUSE_BUTTON) != 0)
+		return GHOSTTY_MOUSE_BUTTON_LEFT;
+	if ((buttons & B_TERTIARY_MOUSE_BUTTON) != 0)
+		return GHOSTTY_MOUSE_BUTTON_MIDDLE;
+	if ((buttons & B_SECONDARY_MOUSE_BUTTON) != 0)
+		return GHOSTTY_MOUSE_BUTTON_RIGHT;
+	return GHOSTTY_MOUSE_BUTTON_UNKNOWN;
 }
 
 
@@ -510,9 +525,7 @@ void
 TermView::DefaultState::MouseDown(BPoint where, int32 buttons, int32 modifiers)
 {
 	if (!fView->TextBuffer()->IsMouseMode(MOUSE_MODE_OFF)) {
-		TermPos clickPos = fView->_ConvertToTerminal(where);
-		fView->_SendMouseEvent(buttons, modifiers, clickPos.x, clickPos.y,
-			false, false);
+		fView->_SendMouseEvent(where, buttons, modifiers, false, false);
 		return;
 	}
 
@@ -545,9 +558,7 @@ void
 TermView::DefaultState::MouseUp(BPoint where, int32 buttons)
 {
 	if (!fView->TextBuffer()->IsMouseMode(MOUSE_MODE_OFF)) {
-		TermPos clickPos = fView->_ConvertToTerminal(where);
-		fView->_SendMouseEvent(buttons, 0, clickPos.x, clickPos.y,
-			false, true);
+		fView->_SendMouseEvent(where, buttons, 0, false, true);
 	}
 }
 
@@ -758,8 +769,7 @@ TermView::SelectState::MouseUp(BPoint where, int32 buttons)
 	bool reportNormalMouseEvent = fView->TextBuffer()->IsMouseMode(MOUSE_MODE_NORMAL);
 
 	if (reportAnyMouseEvent || reportButtonMouseEvent || reportNormalMouseEvent) {
-		TermPos clickPos = fView->_ConvertToTerminal(where);
-		fView->_SendMouseEvent(0, 0, clickPos.x, clickPos.y, false, true);
+		fView->_SendMouseEvent(where, 0, 0, false, true);
 	} else if ((buttons & B_PRIMARY_MOUSE_BUTTON) == 0
 		&& (fView->fMouseButtons & B_PRIMARY_MOUSE_BUTTON) != 0) {
 		fView->Copy(fView->fMouseClipboard);

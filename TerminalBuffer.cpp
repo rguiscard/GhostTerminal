@@ -174,26 +174,6 @@ TerminalBuffer::IsMouseMode(MouseMode mouseMode) const
 
 
 bool
-TerminalBuffer::IsMouseProtocol(MouseProtocol mouseProtocol) const
-{
-	if (fGhostty == NULL)
-		return mouseProtocol == MOUSE_PROTOCOL_X10;
-
-	switch (mouseProtocol) {
-		case MOUSE_PROTOCOL_X10:
-			return !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_FORMAT_UTF8)
-				&& !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_FORMAT_SGR);
-		case MOUSE_PROTOCOL_UTF8:
-			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_FORMAT_UTF8);
-		case MOUSE_PROTOCOL_SGR:
-			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_FORMAT_SGR);
-		default:
-			return false;
-	}
-}
-
-
-bool
 TerminalBuffer::IsAlternateScreenActive() const
 {
 	if (fGhostty != NULL)

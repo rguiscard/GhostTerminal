@@ -252,13 +252,6 @@ enum MouseMode {
 	MOUSE_MODE_ANY_EVENT
 };
 
-// Mouse encoding protocols
-enum MouseProtocol {
-	MOUSE_PROTOCOL_X10,
-	MOUSE_PROTOCOL_UTF8,
-	MOUSE_PROTOCOL_SGR
-};
-
 // Wheel up/down "buttons"
 enum {
 	MOUSE_WHEEL_UP = 1,

@@ -2151,8 +2151,7 @@ TermView::MessageReceived(BMessage *message)
 				uint32 buttons;
 				GetMouse(&where, &buttons, false);
 				_UpdateModifiers();
-				TermPos clickPos = _ConvertToTerminal(where);
-				_SendMouseEvent(buttons, modifiers(), clickPos.x, clickPos.y, false, false,
+				_SendMouseEvent(where, buttons, modifiers(), false, false,
 					deltaY > 0 ? MOUSE_WHEEL_DOWN : MOUSE_WHEEL_UP);
 				fMouseButtons = buttons;
 				fLastClickPoint = where;
@@ -2782,129 +2781,57 @@ TermView::_MouseDistanceSinceLastClick(BPoint where)
 
 
 void
-TermView::_SendMouseEvent(int32 buttons, int32 modifiers, int32 x, int32 y, bool motion,
-	bool upEvent, int wheelButtons)
+TermView::_SendMouseEvent(BPoint where, int32 buttons, int32 modifiers,
+	bool motion, bool upEvent, int wheelButtons)
 {
-	// Filter events based on active mode.
-	if (fTextBuffer->IsMouseMode(MOUSE_MODE_OFF))
+	if (fShell == NULL)
 		return;
 
-	if (fTextBuffer->IsMouseMode(MOUSE_MODE_X10) && (upEvent || motion))
+	GhosttyVT* ghostty = fShell->Ghostty();
+	if (ghostty == NULL)
 		return;
 
-	if (fTextBuffer->IsMouseMode(MOUSE_MODE_NORMAL) && motion)
-		return;
+	// Work out the action and the button involved.
+	GhosttyMouseAction action;
+	GhosttyMouseButton button = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
 
-	if (fTextBuffer->IsMouseProtocol(MOUSE_PROTOCOL_X10) && fEncoding == M_UTF8) {
-		// Coordinates outside (160,94) (1-based) in X10 encoding result in byte pairs that can be
-		// decoded as a single UTF8 character, which could corrupt the stream. Do not send data
-		// outside that range.
-		if (x >= 160 || y >= 94)
-			return;
-	}
-
-	if (fTextBuffer->IsMouseProtocol(MOUSE_PROTOCOL_UTF8)) {
-		// XTerm UTF8 encoding is limited to 2015.  Do not send data outside that range.
-		if (x > 2015 || y > 2015)
-			return;
-	}
-
-	// Terminal buttons follow X10 convention: button 1 is left (primary), button 2 is middle
-	// (paste), and button 3 is right (popup). To match the API meaning here we must map button 2
-	// to TERTIARY and button 3 to SECONDARY.
-	bool button1 = (buttons & B_PRIMARY_MOUSE_BUTTON) != 0;
-	bool button2 = (buttons & B_TERTIARY_MOUSE_BUTTON) != 0;
-	bool button3 = (buttons & B_SECONDARY_MOUSE_BUTTON) != 0;
-	bool oldButton1 = (fMouseButtons & B_PRIMARY_MOUSE_BUTTON) != 0;
-	bool oldButton2 = (fMouseButtons & B_TERTIARY_MOUSE_BUTTON) != 0;
-	bool oldButton3 = (fMouseButtons & B_SECONDARY_MOUSE_BUTTON) != 0;
-	int shiftModifier = (modifiers & B_SHIFT_KEY) != 0 ? 4 : 0;
-	int metaModifier = (modifiers & B_OPTION_KEY) != 0 ? 8 : 0;
-	int ctrlModifier = (modifiers & B_CONTROL_KEY) != 0 ? 16 : 0;
-
-	if (fTextBuffer->IsMouseMode(MOUSE_MODE_BUTTON_EVENT) && motion
-		&& !(button1 || button2 || button3)) {
-		return;
-	}
-
-	// The event will be sent, now encode it.
-	int xtermButtons;
-
-	if (fTextBuffer->IsMouseProtocol(MOUSE_PROTOCOL_SGR) && upEvent) {
-		// SGR encoding identifies the specific button that was released. This requires checking
-		// against the previous button state, which is in fMouseButtons.
-		if (oldButton1 && !button1) {
-			xtermButtons = 0;
-		} else if (oldButton2 && !button2) {
-			xtermButtons = 1;
-		} else if (oldButton3 && !button3) {
-			xtermButtons = 2;
-		} else {
-			// Unknown button state, bail out. This should not happen: upEvent should only be true
-			// when one of the specifically these three (1, 2, 3) previously-down buttons was
-			// released.
-			return;
-		}
+	if (wheelButtons != 0) {
+		action = GHOSTTY_MOUSE_ACTION_PRESS;
+		button = (wheelButtons & MOUSE_WHEEL_UP) != 0
+			? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE;
+	} else if (motion) {
+		action = GHOSTTY_MOUSE_ACTION_MOTION;
+		button = _HaikuButtonsToGhosttyButton(buttons);
+	} else if (upEvent) {
+		action = GHOSTTY_MOUSE_ACTION_RELEASE;
+		// The released button is one that was held before this event and
+		// is no longer held. In SelectState::MouseUp `buttons` is 0, so
+		// fall back to the previously held buttons.
+		int32 released = fMouseButtons & ~buttons;
+		if (released == 0)
+			released = fMouseButtons;
+		button = _HaikuButtonsToGhosttyButton(released);
 	} else {
-		if (button1 && (!oldButton1 || motion))
-			xtermButtons = 0;
-		else if (button2 && (!oldButton2 || motion))
-			xtermButtons = 1;
-		else if (button3 && (!oldButton3 || motion))
-			xtermButtons = 2;
-		else if ((wheelButtons & MOUSE_WHEEL_UP) != 0)
-			xtermButtons = 64;
-		else if ((wheelButtons & MOUSE_WHEEL_DOWN) != 0)
-			xtermButtons = 65;
-		else
-			xtermButtons = 3;
+		action = GHOSTTY_MOUSE_ACTION_PRESS;
+		// The pressed button is one that is now down and was not held
+		// before this event.
+		int32 pressed = buttons & ~fMouseButtons;
+		if (pressed == 0)
+			pressed = buttons;
+		button = _HaikuButtonsToGhosttyButton(pressed);
 	}
 
-	if (motion)
-		xtermButtons += 32;
+	// For motion, a button is only reported if one is currently held.
+	// For press/release, the event's own button counts as pressed.
+	bool anyButtonPressed = upEvent ? (buttons != 0)
+		: (button != GHOSTTY_MOUSE_BUTTON_UNKNOWN);
 
-	xtermButtons |= shiftModifier | metaModifier | ctrlModifier;
-
-	if (fTextBuffer->IsMouseProtocol(MOUSE_PROTOCOL_SGR)) {
-		int16 xtermX = x + 1;
-		int16 xtermY = y + 1;
-
-		char destBuffer[21];
-		int size = snprintf(destBuffer, sizeof(destBuffer), "\033[<%u;%u;%u%c",
-			xtermButtons, xtermX, xtermY, upEvent ? 'm' : 'M');
-		fShell->Write(destBuffer, size);
-		return;
-	}
-
-	// X10 and UTF8 encoding
-	uint8 xtermX = x + 1 + 32;
-	uint8 xtermY = y + 1 + 32;
-
-	char destBuffer[6];
-	destBuffer[0] = '\033';
-	destBuffer[1] = '[';
-	destBuffer[2] = 'M';
-	destBuffer[3] = (uint8)(xtermButtons + 32);
-	destBuffer[4] = xtermX;
-	destBuffer[5] = xtermY;
-
-	if (fTextBuffer->IsMouseProtocol(MOUSE_PROTOCOL_X10)) {
-		fShell->Write(destBuffer, 6);
-	} else if (fTextBuffer->IsMouseProtocol(MOUSE_PROTOCOL_UTF8)) {
-		char utf8Buffer[2];
-		for (int i = 0; i < 6; i++) {
-			uint8 ch = (uint8)destBuffer[i];
-			int n = 1;
-			if (ch <= 0x7F) {
-				utf8Buffer[0] = (char)ch;
-			} else {
-				utf8Buffer[0] = (uint8)(0xC0 | ((ch >> 6) & 0x1F));
-				utf8Buffer[1] = (uint8)(0x80 | (ch & 0x3F));
-				n = 2;
-			}
-			fShell->Write(utf8Buffer, n);
-		}
-	}
+	uint8_t encoded[64];
+	size_t encodedLen = ghostty->EncodeMouse(action, button,
+		_HaikuModsToGhosttyMods(modifiers), where.x, where.y,
+		anyButtonPressed, encoded, sizeof(encoded));
+	if (encodedLen > 0)
+		fShell->Write(encoded, encodedLen);
 }
 
 

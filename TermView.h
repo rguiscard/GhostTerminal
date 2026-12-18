@@ -276,8 +276,8 @@ private:
 			void				_ScrollTo(float y, bool scrollGfx);
 			void				_ScrollToRange(TermPos start, TermPos end);
 
-			void				_SendMouseEvent(int32 button, int32 modifiers,
-									int32 x, int32 y, bool motion,
+			void				_SendMouseEvent(BPoint where, int32 buttons,
+									int32 modifiers, bool motion,
 									bool upEvent, int wheelButtons = 0);
 
 			void				_DrawInlineMethodString();

@@ -61,6 +61,10 @@ GhosttyVT::GhosttyVT()
 	fImageIterator(NULL),
 	fKeyEncoder(NULL),
 	fKeyEvent(NULL),
+	fMouseEncoder(NULL),
+	fMouseEvent(NULL),
+	fCellWidthPx(0),
+	fCellHeightPx(0),
 	fLocker("GhosttyVT"),
 	fShell(NULL),
 	fBuffer(NULL),
@@ -136,6 +140,24 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 		return B_NO_MEMORY;
 	}
 
+	result = ghostty_mouse_encoder_new(NULL, &fMouseEncoder);
+	if (result != GHOSTTY_SUCCESS || fMouseEncoder == NULL) {
+		fMouseEncoder = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
+	bool trackLastCell = true;
+	ghostty_mouse_encoder_set(fMouseEncoder,
+		GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell);
+
+	result = ghostty_mouse_event_new(NULL, &fMouseEvent);
+	if (result != GHOSTTY_SUCCESS || fMouseEvent == NULL) {
+		fMouseEvent = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
 	_InstallCallbacks();
 
 	if (scrollbackLines > 0) {
@@ -151,6 +173,14 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 void
 GhosttyVT::Free()
 {
+	if (fMouseEvent != NULL) {
+		ghostty_mouse_event_free(fMouseEvent);
+		fMouseEvent = NULL;
+	}
+	if (fMouseEncoder != NULL) {
+		ghostty_mouse_encoder_free(fMouseEncoder);
+		fMouseEncoder = NULL;
+	}
 	if (fKeyEvent != NULL) {
 		ghostty_key_event_free(fKeyEvent);
 		fKeyEvent = NULL;
@@ -216,6 +246,9 @@ GhosttyVT::Resize(int columns, int rows, int cellWidthPx, int cellHeightPx)
 {
 	if (fTerminal == NULL)
 		return B_NO_INIT;
+
+	fCellWidthPx = cellWidthPx > 0 ? (uint32)cellWidthPx : 0;
+	fCellHeightPx = cellHeightPx > 0 ? (uint32)cellHeightPx : 0;
 
 	Lock();
 	GhosttyResult result = ghostty_terminal_resize(fTerminal,
@@ -1118,6 +1151,64 @@ GhosttyVT::EncodeKey(GhosttyKey key, GhosttyMods mods,
 	size_t written = 0;
 	GhosttyResult result = ghostty_key_encoder_encode(fKeyEncoder, fKeyEvent,
 		buffer, bufferLen, &written);
+	if (result == GHOSTTY_SUCCESS)
+		return written;
+	if (result == GHOSTTY_OUT_OF_SPACE)
+		return written;
+	return 0;
+}
+
+
+size_t
+GhosttyVT::EncodeMouse(GhosttyMouseAction action, GhosttyMouseButton button,
+	GhosttyMods mods, float x, float y, bool anyButtonPressed,
+	uint8_t* buffer, size_t bufferLen)
+{
+	if (fTerminal == NULL || fMouseEncoder == NULL || fMouseEvent == NULL)
+		return 0;
+
+	// Sync tracking mode and output format from the terminal.
+	Lock();
+	ghostty_mouse_encoder_set_from_terminal(fMouseEncoder, fTerminal);
+	Unlock();
+
+	// Geometry used to turn surface pixel positions into cell (or
+	// terminal-pixel) coordinates. Cell dimensions must be non-zero.
+	uint32 cellWidth = fCellWidthPx > 0 ? fCellWidthPx : 1;
+	uint32 cellHeight = fCellHeightPx > 0 ? fCellHeightPx : 1;
+	int columns = Columns();
+	int rows = Rows();
+
+	GhosttyMouseEncoderSize size = GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
+	size.screen_width = (uint32)(columns > 0 ? columns : 1) * cellWidth;
+	size.screen_height = (uint32)(rows > 0 ? rows : 1) * cellHeight;
+	size.cell_width = cellWidth;
+	size.cell_height = cellHeight;
+	size.padding_top = 0;
+	size.padding_bottom = 0;
+	size.padding_left = 0;
+	size.padding_right = 0;
+	ghostty_mouse_encoder_set(fMouseEncoder,
+		GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
+
+	bool anyPressed = anyButtonPressed;
+	ghostty_mouse_encoder_set(fMouseEncoder,
+		GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyPressed);
+
+	ghostty_mouse_event_set_action(fMouseEvent, action);
+	if (button == GHOSTTY_MOUSE_BUTTON_UNKNOWN)
+		ghostty_mouse_event_clear_button(fMouseEvent);
+	else
+		ghostty_mouse_event_set_button(fMouseEvent, button);
+	ghostty_mouse_event_set_mods(fMouseEvent, mods);
+	GhosttyMousePosition position;
+	position.x = x;
+	position.y = y;
+	ghostty_mouse_event_set_position(fMouseEvent, position);
+
+	size_t written = 0;
+	GhosttyResult result = ghostty_mouse_encoder_encode(fMouseEncoder,
+		fMouseEvent, buffer, bufferLen, &written);
 	if (result == GHOSTTY_SUCCESS)
 		return written;
 	if (result == GHOSTTY_OUT_OF_SPACE)
