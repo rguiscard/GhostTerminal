@@ -44,9 +44,6 @@ public:
 									Shell* shell, TerminalBuffer* buffer);
 			void				Free();
 
-			bool				IsInitialized() const
-									{ return fTerminal != NULL; }
-
 			// Writing (PTY reader thread)
 			void				Write(const uint8_t* data, size_t len);
 			status_t			Resize(int columns, int rows,
@@ -69,14 +66,12 @@ public:
 								Handle() const { return fTerminal; }
 			int					Columns() const;
 			int					Rows() const;
-			int					ScrollbackRows() const;
 			bool				IsAlternateScreenActive() const;
 			void				GetTitle(BString& title) const;
 			bool				GetMode(GhosttyMode mode) const;
 			bool				IsMouseTracking() const;
 			bool				IsMouseMotionTracking() const;
 			bool				KittyKeyboardEnabled() const;
-			bool				KittyGraphicsEnabled() const;
 
 			// Kitty graphics: collect the placements visible on screen into
 			// `out` (at most `max`). Returns the number of placements.
@@ -100,8 +95,6 @@ public:
 			// OSC 8 hyperlinks: fetch the URI at a screen position (row is
 			// an absolute screen row: 0 = oldest scrollback row), and find
 			// the contiguous run of cells on that row sharing the URI.
-			bool				HyperlinkAt(int32 row, int32 column,
-									BString& uri);
 			bool				HyperlinkSpan(int32 row, int32 column,
 									BString& uri, int32& startX, int32& endX);
 

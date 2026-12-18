@@ -421,18 +421,6 @@ BasicTerminalBuffer::FindWord(const TermPos& pos,
 
 
 bool
-BasicTerminalBuffer::PreviousLinePos(TermPos& pos) const
-{
-	TerminalLine* lineBuffer = ALLOC_LINE_ON_STACK(fWidth);
-	TerminalLine* line = _HistoryLineAt(pos.y, lineBuffer);
-	if (line == NULL || pos.x < 0 || pos.x >= fWidth)
-		return false;
-
-	return _PreviousLinePos(lineBuffer, line, pos);
-}
-
-
-bool
 BasicTerminalBuffer::NextLinePos(TermPos& pos, bool normalize) const
 {
 	TerminalLine* lineBuffer = ALLOC_LINE_ON_STACK(fWidth);
@@ -445,15 +433,6 @@ BasicTerminalBuffer::NextLinePos(TermPos& pos, bool normalize) const
 
 	pos.x += line->cells[pos.x].attributes.IsWidth() ? FULL_WIDTH : HALF_WIDTH;
 	return !normalize || _NormalizeLinePos(lineBuffer, line, pos);
-}
-
-
-int32
-BasicTerminalBuffer::LineLength(int32 index) const
-{
-	TerminalLine* lineBuffer = ALLOC_LINE_ON_STACK(fWidth);
-	TerminalLine* line = _HistoryLineAt(index, lineBuffer);
-	return line != NULL ? line->length : 0;
 }
 
 
@@ -563,14 +542,6 @@ BasicTerminalBuffer::Find(const char* _pattern, const TermPos& start,
 			matchIndex = 0;
 		}
 	}
-}
-
-
-void
-BasicTerminalBuffer::SetScreenReverseVideoMode(bool enabled)
-{
-	fScreenReverseVideoMode = enabled;
-	_InvalidateAll();
 }
 
 
@@ -862,14 +833,6 @@ BasicTerminalBuffer::StartStopDebugCapture()
 }
 
 
-void
-BasicTerminalBuffer::CaptureChar(char ch)
-{
-	if (fCaptureFile >= 0)
-		write(fCaptureFile, &ch, 1);
-}
-
-
 #endif
 
 
@@ -929,13 +892,6 @@ BasicTerminalBuffer::BridgeMarkDirty(int32 top, int32 bottom,
 
 	if (top <= bottom)
 		_Invalidate(top, bottom);
-}
-
-
-void
-BasicTerminalBuffer::BridgeClearScreen()
-{
-	_ClearLines(0, fHeight - 1);
 }
 
 

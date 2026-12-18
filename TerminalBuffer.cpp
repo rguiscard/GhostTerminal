@@ -110,8 +110,6 @@ TerminalBuffer::IsMode(uint32 mode) const
 			|| fGhostty->GetMode(GHOSTTY_MODE_CURSOR_BLINKING);
 	if ((mode & MODE_CURSOR_HIDDEN) != 0)
 		result = result || !fGhostty->GetMode(GHOSTTY_MODE_CURSOR_VISIBLE);
-	if ((mode & MODE_APPLICATION_CURSOR_KEYS) != 0)
-		result = result || fGhostty->GetMode(GHOSTTY_MODE_CURSOR_KEYS);
 	if ((mode & MODE_LINEFEED_NEWLINE) != 0)
 		result = result || fGhostty->GetMode(GHOSTTY_MODE_LINEFEED);
 	if ((mode & MODE_ALTERNATE_SCROLL) != 0)

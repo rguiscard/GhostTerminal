@@ -213,10 +213,6 @@ enum {
 #define MIN_ROWS 10
 #define MAX_ROWS 999
 
-// Insert mode flag
-#define MODE_OVER 0
-#define MODE_INSERT 1
-
 // Define TermBuffer internal code
 #define NO_CHAR 0x00
 #define A_CHAR 0x01
@@ -231,7 +227,6 @@ enum {
 #define FORESET			0x0400
 #define BACKSET			0x0200
 #define FONT			0x0100
-#define RESERVE			0x0080
 #define DUMPCR			0x0040
 #define UNDERSET		0x0020
 #define OVERLINE		0x0010
@@ -254,7 +249,6 @@ enum {
 #define MODE_BRACKETED_PASTE		0x0004
 #define MODE_CURSOR_BLINKING		0x0008
 #define MODE_CURSOR_HIDDEN			0x0010
-#define MODE_APPLICATION_CURSOR_KEYS	0x0020
 #define MODE_LINEFEED_NEWLINE		0x0040
 #define MODE_ALTERNATE_SCROLL		0x0080
 

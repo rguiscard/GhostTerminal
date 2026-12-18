@@ -370,13 +370,6 @@ TermView::~TermView()
 
 
 bool
-TermView::IsShellBusy() const
-{
-	return fShell != NULL && fShell->HasActiveProcesses();
-}
-
-
-bool
 TermView::GetActiveProcessInfo(ActiveProcessInfo& _info) const
 {
 	if (fShell == NULL) {
@@ -1935,52 +1928,6 @@ TermView::Draw(BRect updateRect)
 
 
 void
-TermView::_DoPrint(BRect updateRect)
-{
-#if 0
-	uint32 attr;
-	uchar buf[1024];
-
-	const int numLines = (int)((updateRect.Height()) / fFontHeight);
-
-	int y1 = (int)(updateRect.top) / fFontHeight;
-	y1 = y1 -(fScrBufSize - numLines * 2);
-	if (y1 < 0)
-		y1 = 0;
-
-	const int y2 = y1 + numLines -1;
-
-	const int x1 = (int)(updateRect.left) / fFontWidth;
-	const int x2 = (int)(updateRect.right) / fFontWidth;
-
-	for (int j = y1; j <= y2; j++) {
-		// If(x1, y1) Buffer is in string full width character,
-		// alignment start position.
-
-		int k = x1;
-		if (fTextBuffer->IsFullWidthChar(j, k))
-			k--;
-
-		if (k < 0)
-			k = 0;
-
-		for (int i = k; i <= x2;) {
-			int count = fTextBuffer->GetString(j, i, x2, buf, &attr);
-			if (count < 0) {
-				i += abs(count);
-				continue;
-			}
-
-			_DrawLinePart(fFontWidth * i, fFontHeight * j,
-				attr, buf, count, false, false, this);
-			i += count;
-		}
-	}
-#endif	// 0
-}
-
-
-void
 TermView::WindowActivated(bool active)
 {
 	BView::WindowActivated(active);
@@ -3076,19 +3023,6 @@ TermView::_RemoveHighlight(Highlight* highlight)
 }
 
 
-bool
-TermView::_ClearHighlight(Highlight* highlight)
-{
-	if (highlight->IsEmpty())
-		return false;
-
-	_InvalidateTextRange(highlight->Start(), highlight->End());
-
-	highlight->SetRange(TermPos(0, 0), TermPos(0, 0));
-	return true;
-}
-
-
 TermView::Highlight*
 TermView::_CheckHighlightRegion(const TermPos &pos) const
 {
@@ -3454,25 +3388,7 @@ TermView::_HandleInputMethodLocationRequest()
 }
 
 
-void
-TermView::_CancelInputMethod()
-{
-	if (!fInline)
-		return;
 
-	InlineInput *inlineInput = fInline;
-	fInline = NULL;
-
-	if (inlineInput->IsActive() && Window()) {
-		Invalidate();
-
-		BMessage message(B_INPUT_METHOD_EVENT);
-		message.AddInt32("be:opcode", B_INPUT_METHOD_STOPPED);
-		inlineInput->Method()->SendMessage(&message);
-	}
-
-	delete inlineInput;
-}
 
 
 void

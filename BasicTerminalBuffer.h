@@ -122,9 +122,7 @@ public:
 									TerminalCharClassifier* classifier,
 									bool findNonWords, TermPos& start,
 									TermPos& end) const;
-			int32				LineLength(int32 index) const;
 
-			bool				PreviousLinePos(TermPos& pos) const;
 			bool				NextLinePos(TermPos& pos, bool normalize) const;
 									// normalize specifies that the returned
 									// position must be a valid position, i.e.
@@ -137,20 +135,16 @@ public:
 									bool matchWord, TermPos& matchStart,
 									TermPos& matchEnd) const;
 
-	inline	Attributes			GetAttributes();
-	inline	void				SetAttributes(const Attributes& attributes);
 
 			// snapshots and data capture for debugging
 			void				MakeLinesSnapshots(time_t timeStamp,
 									const char* fileName);
 			void				StartStopDebugCapture();
-			void				CaptureChar(char ch);
 
 			// get and set cursor position
 	inline	TermPos				Cursor() const			{ return fCursor; }
 
 			// modes
-			void				SetScreenReverseVideoMode(bool enabled);
 			bool				IsScreenReverseVideoMode();
 
 			// tab stops
@@ -172,7 +166,6 @@ public:
 			void				BridgeClearRowSelection(int32 row);
 			bool				GetRowSelection(int32 row, int32& startX,
 									int32& endX) const;
-			void				BridgeClearScreen();
 			void				BridgeSetImages(
 									const TerminalImagePlacement* placements,
 									int32 count);
@@ -249,18 +242,5 @@ BasicTerminalBuffer::ScrollbackLines() const
 	return fScrollbackLines;
 }
 
-
-Attributes
-BasicTerminalBuffer::GetAttributes()
-{
-	return fAttributes;
-}
-
-
-void
-BasicTerminalBuffer::SetAttributes(const Attributes& attributes)
-{
-	fAttributes = attributes;
-}
 
 #endif	// BASIC_TERMINAL_BUFFER_H

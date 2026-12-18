@@ -71,7 +71,6 @@ public:
 
 	virtual void				GetPreferredSize(float* _width, float* _height);
 
-			bool				IsShellBusy() const;
 			bool				GetActiveProcessInfo(
 									ActiveProcessInfo& _info) const;
 			bool				GetShellInfo(ShellInfo& _info) const;
@@ -241,7 +240,6 @@ private:
 			void				_BlinkCursor();
 			void				_ActivateCursor(bool invalidate);
 
-			void				_DoPrint(BRect updateRect);
 			void				_UpdateScrollBarRange();
 			void				_ResetScrollBarCache();
 			void				_InvalidateScreenRange(const TermPos& start,
@@ -275,7 +273,6 @@ private:
 
 			void				_AddHighlight(Highlight* highlight);
 			void				_RemoveHighlight(Highlight* highlight);
-			bool				_ClearHighlight(Highlight* highlight);
 
 			Highlight*			_CheckHighlightRegion(const TermPos& pos) const;
 			Highlight*			_CheckHighlightRegion(int32 row,
@@ -292,7 +289,6 @@ private:
 			void				_DrawInlineMethodString();
 			void				_HandleInputMethodChanged(BMessage* message);
 			void				_HandleInputMethodLocationRequest();
-			void				_CancelInputMethod();
 
 			void				_UpdateModifiers();
 
@@ -315,7 +311,6 @@ private:
 			float					fFontWidth;
 			int					fFontHeight;
 			int					fFontAscent;
-			struct escapement_delta fEscapement;
 			int					fBoldStyle;
 			bool				fBrightenAnsi;
 

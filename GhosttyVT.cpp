@@ -348,18 +348,6 @@ GhosttyVT::Rows() const
 }
 
 
-int
-GhosttyVT::ScrollbackRows() const
-{
-	size_t rows = 0;
-	if (fTerminal != NULL) {
-		ghostty_terminal_get(fTerminal,
-			GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
-	}
-	return (int)rows;
-}
-
-
 bool
 GhosttyVT::IsAlternateScreenActive() const
 {
@@ -428,18 +416,6 @@ GhosttyVT::KittyKeyboardEnabled() const
 	fLocker.Unlock();
 
 	return result;
-}
-
-
-bool
-GhosttyVT::KittyGraphicsEnabled() const
-{
-	bool enabled = false;
-	if (ghostty_build_info(GHOSTTY_BUILD_INFO_KITTY_GRAPHICS, &enabled)
-			!= GHOSTTY_SUCCESS) {
-		return false;
-	}
-	return enabled;
 }
 
 
@@ -925,21 +901,6 @@ GhosttyVT::_ConvertStyle(const GhosttyStyle& style,
 
 
 // OSC 8 hyperlinks
-
-bool
-GhosttyVT::HyperlinkAt(int32 row, int32 column, BString& uri)
-{
-	uri.Truncate(0);
-	if (fTerminal == NULL || column < 0)
-		return false;
-
-	Lock();
-	bool result = row >= 0 && _ReadHyperlinkUri(row, column, uri);
-	Unlock();
-
-	return result;
-}
-
 
 bool
 GhosttyVT::HyperlinkSpan(int32 row, int32 column, BString& uri, int32& startX,
