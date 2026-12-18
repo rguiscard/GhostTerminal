@@ -659,8 +659,7 @@ TermView::SetTermSize(int rows, int columns, bool notifyShell)
 	if (columns > 0)
 		fColumns = columns;
 
-	// To keep things simple, get rid of the selection first.
-	_Deselect();
+	// Keep the selection: libghostty tracks it through the resize/reflow.
 
 	// Resize libghostty-vt first, so the bridge repopulates at the new size.
 	if (fShell != NULL && fShell->Ghostty() != NULL)
@@ -2775,7 +2774,10 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 	if (info.invalidateAll) {
 		Invalidate();
 		_UpdateScrollBarRange();
-		_Deselect();
+		// The selection is tracked by libghostty: keep it across resize and
+		// reflow; clear it when the active screen has none (e.g. alternate
+		// screen).
+		_SyncSelectionFromTerminal();
 
 		fCursor = fTextBuffer->Cursor();
 		_ActivateCursor(false);
