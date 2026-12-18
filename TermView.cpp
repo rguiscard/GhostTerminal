@@ -487,6 +487,93 @@ TermView::_ScreenRow(int32 viewportRow) const
 }
 
 
+//! Convert a viewport (buffer) position to an absolute screen position.
+TermPos
+TermView::_ScreenPos(const TermPos& viewportPos) const
+{
+	return TermPos(viewportPos.x, viewportPos.y + _ScreenRow(0));
+}
+
+
+//! Convert an absolute screen position to a viewport (buffer) position.
+TermPos
+TermView::_ViewportPos(const TermPos& screenPos) const
+{
+	return TermPos(screenPos.x, screenPos.y - _ScreenRow(0));
+}
+
+
+//! Convert a view point to an absolute screen position.
+TermPos
+TermView::_ConvertToScreen(const BPoint& point) const
+{
+	return _ScreenPos(_ConvertToTerminal(point));
+}
+
+
+//! Invalidate a range given in absolute screen coordinates.
+void
+TermView::_InvalidateScreenRange(const TermPos& start, const TermPos& end)
+{
+	if (end < start)
+		return;
+
+	int32 offset = _ScreenRow(0);
+	TermPos viewportStart(start.x, start.y - offset);
+	TermPos viewportEnd(end.x, end.y - offset);
+
+	// Clip to the visible viewport rows.
+	if (viewportEnd.y < 0 || viewportStart.y >= fRows)
+		return;
+	if (viewportStart.y < 0) {
+		viewportStart.y = 0;
+		viewportStart.x = 0;
+	}
+	if (viewportEnd.y > fRows) {
+		viewportEnd.y = fRows;
+		viewportEnd.x = 0;
+	}
+
+	_InvalidateTextRange(viewportStart, viewportEnd);
+}
+
+
+//! Sync the stored selection range with the terminal's selection (libghostty
+//! tracks it across scrolls, history drops, and reflow).
+void
+TermView::_SyncSelectionFromTerminal()
+{
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty == NULL)
+		return;
+
+	TermPos start, end;
+	bool hasSelection = ghostty->SelectionRange(start, end);
+
+	TermPos oldStart = fSelection.Start();
+	TermPos oldEnd = fSelection.End();
+	bool hadSelection = !fSelection.IsEmpty();
+
+	if (hasSelection) {
+		fSelection.SetRange(start, end);
+	} else {
+		fSelection.SetRange(TermPos(0, 0), TermPos(0, 0));
+	}
+
+	if (hadSelection != hasSelection || oldStart != start || oldEnd != end) {
+		if (hadSelection)
+			_InvalidateScreenRange(oldStart, oldEnd);
+		if (hasSelection)
+			_InvalidateScreenRange(start, end);
+	}
+
+	if (!hasSelection && hadSelection) {
+		fInitialSelectionStart.SetTo(0, 0);
+		fInitialSelectionEnd.SetTo(0, 0);
+	}
+}
+
+
 // convert view coordinates to terminal text buffer position
 TermPos
 TermView::_ConvertToTerminal(const BPoint &p) const
@@ -1000,8 +1087,25 @@ TermView::SelectAll()
 {
 	BAutolock _(fTextBuffer);
 
-	_Select(TermPos(0, -fTextBuffer->HistorySize()),
-		TermPos(0, fTextBuffer->Height()), false, true);
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty != NULL) {
+		GhosttySelection selection;
+		if (ghostty->SelectAll(selection)) {
+			ghostty->SetSelection(selection);
+			ghostty->Update(fTextBuffer);
+			fTextBuffer->DirtyInfo().Reset();
+			_SyncSelectionFromTerminal();
+			fInitialSelectionStart = fSelection.Start();
+			fInitialSelectionEnd = fSelection.End();
+			return;
+		}
+	}
+
+	int32 totalRows = 0;
+	GhosttyTerminalScrollbar bar;
+	if (ghostty != NULL && ghostty->GetScrollbar(bar))
+		totalRows = (int32)bar.total;
+	_Select(TermPos(0, 0), TermPos(0, totalRows), false, true);
 }
 
 
@@ -2744,23 +2848,16 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 			CopyBits(sourceRect, destRect);
 		}
 
-		// move highlights
+		// move highlights (the selection is tracked by libghostty in
+		// absolute screen coordinates and is synced below)
 		for (int32 i = 0; Highlight* highlight = fHighlights.ItemAt(i); i++) {
-			if (highlight->IsEmpty())
+			if (highlight == &fSelection || highlight->IsEmpty())
 				continue;
 
 			highlight->ScrollRange(linesScrolled);
-			if (highlight == &fSelection) {
-				fInitialSelectionStart.y -= linesScrolled;
-				fInitialSelectionEnd.y -= linesScrolled;
-			}
 
-			if (highlight->Start().y < -historySize) {
-				if (highlight == &fSelection)
-					_Deselect();
-				else
-					_ClearHighlight(highlight);
-			}
+			if (highlight->Start().y < -historySize)
+				_ClearHighlight(highlight);
 		}
 	}
 
@@ -2768,19 +2865,6 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 	if (info.IsDirtyRegionValid()) {
 		_InvalidateTextRect(0, info.dirtyTop, fTextBuffer->Width() - 1,
 			info.dirtyBottom);
-
-		// clear the selection, if affected
-		if (!fSelection.IsEmpty()) {
-			// TODO: We're clearing the selection more often than necessary --
-			// to avoid that, we'd also need to track the x coordinates of the
-			// dirty range.
-			int32 selectionBottom = fSelection.End().x > 0
-				? fSelection.End().y : fSelection.End().y - 1;
-			if (fSelection.Start().y <= info.dirtyBottom
-				&& info.dirtyTop <= selectionBottom) {
-				_Deselect();
-			}
-		}
 	}
 
 	if (visibleDirtyTop <= visibleDirtyBottom)
@@ -2796,6 +2880,10 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 		_InvalidateTextRect(fCursor.x, fCursor.y, fCursor.x, fCursor.y);
 		_ActivateCursor(false);
 	}
+
+	// Keep the selection in sync with the terminal (it is tracked by
+	// libghostty across scrolls, history drops, and reflow).
+	_SyncSelectionFromTerminal();
 
 	// Keep the scroll bar in sync with the terminal (total rows and viewport
 	// position can change with new output).
@@ -2967,35 +3055,24 @@ TermView::_Select(TermPos start, TermPos end, bool inclusive,
 
 	if (start.x < 0)
 		start.x = 0;
-	if (end.x >= fColumns)
+	if (end.x > fColumns)
 		end.x = fColumns;
 
-	TermPos minPos(0, -fTextBuffer->HistorySize());
-	TermPos maxPos(0, fTextBuffer->Height());
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	int32 totalRows = 0;
+	if (ghostty != NULL) {
+		GhosttyTerminalScrollbar bar;
+		if (ghostty->GetScrollbar(bar))
+			totalRows = (int32)bar.total;
+	}
+
+	TermPos minPos(0, 0);
+	TermPos maxPos(0, totalRows);
 	start = restrict_value(start, minPos, maxPos);
 	end = restrict_value(end, minPos, maxPos);
 
-	// if the end is past the end of the line, select the line break, too
-	if (fTextBuffer->LineLength(end.y) < end.x
-			&& end.y < fTextBuffer->Height()) {
-		end.y++;
-		end.x = 0;
-	}
-
-	if (fTextBuffer->IsFullWidthChar(start.y, start.x)) {
-		start.x--;
-		if (start.x < 0)
-			start.x = 0;
-	}
-
-	if (fTextBuffer->IsFullWidthChar(end.y, end.x)) {
-		end.x++;
-		if (end.x >= fColumns)
-			end.x = fColumns;
-	}
-
 	if (!fSelection.IsEmpty())
-		_InvalidateTextRange(fSelection.Start(), fSelection.End());
+		_InvalidateScreenRange(fSelection.Start(), fSelection.End());
 
 	fSelection.SetRange(start, end);
 
@@ -3004,7 +3081,15 @@ TermView::_Select(TermPos start, TermPos end, bool inclusive,
 		fInitialSelectionEnd = fSelection.End();
 	}
 
-	_InvalidateTextRange(fSelection.Start(), fSelection.End());
+	if (ghostty != NULL) {
+		ghostty->SetSelectionRange(start, end);
+		// The render state carries the per-row selection ranges used for
+		// drawing, so refresh it right away and redraw the selection.
+		ghostty->Update(fTextBuffer);
+		fTextBuffer->DirtyInfo().Reset();
+	}
+
+	_InvalidateScreenRange(fSelection.Start(), fSelection.End());
 }
 
 
@@ -3042,8 +3127,16 @@ TermView::_ExtendSelection(TermPos pos, bool inclusive,
 void
 TermView::_Deselect()
 {
-//debug_printf("TermView::_Deselect(): has selection: %d\n", _HasSelection());
-	if (_ClearHighlight(&fSelection)) {
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty != NULL) {
+		ghostty->ClearSelection();
+		ghostty->Update(fTextBuffer);
+		fTextBuffer->DirtyInfo().Reset();
+	}
+
+	if (!fSelection.IsEmpty()) {
+		_InvalidateScreenRange(fSelection.Start(), fSelection.End());
+		fSelection.SetRange(TermPos(0, 0), TermPos(0, 0));
 		fInitialSelectionStart.SetTo(0, 0);
 		fInitialSelectionEnd.SetTo(0, 0);
 	}
@@ -3062,16 +3155,12 @@ TermView::_SelectWord(BPoint where, bool extend, bool useInitialSelection)
 {
 	BAutolock _(fTextBuffer);
 
-	TermPos pos = _ConvertToTerminal(where);
+	TermPos pos = _ConvertToScreen(where);
 	TermPos start, end;
 	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
-	int32 offset = _ScreenRow(0);
 	if (ghostty == NULL
-		|| !ghostty->SelectWordAt(pos.x, pos.y + offset, start, end))
+		|| !ghostty->SelectWordAt(pos.x, pos.y, start, end))
 		return;
-	// Selection ranges are stored in viewport rows for now.
-	start.y -= offset;
-	end.y -= offset;
 
 	if (extend) {
 		if (start
@@ -3092,16 +3181,12 @@ TermView::_SelectWord(BPoint where, bool extend, bool useInitialSelection)
 void
 TermView::_SelectLine(BPoint where, bool extend, bool useInitialSelection)
 {
-	TermPos pos = _ConvertToTerminal(where);
+	TermPos pos = _ConvertToScreen(where);
 	TermPos start, end;
 	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
-	int32 offset = _ScreenRow(0);
 	if (ghostty == NULL
-		|| !ghostty->SelectLineAt(pos.x, pos.y + offset, start, end))
+		|| !ghostty->SelectLineAt(pos.x, pos.y, start, end))
 		return;
-	// Selection ranges are stored in viewport rows for now.
-	start.y -= offset;
-	end.y -= offset;
 
 	if (extend) {
 		if (start
@@ -3155,7 +3240,17 @@ TermView::_ClearHighlight(Highlight* highlight)
 TermView::Highlight*
 TermView::_CheckHighlightRegion(const TermPos &pos) const
 {
+	// The selection is stored in absolute screen coordinates; the render
+	// state gives the selected range per viewport row.
+	int32 selStart, selEnd;
+	if (fTextBuffer->GetRowSelection(pos.y, selStart, selEnd)
+		&& pos.x >= selStart && pos.x <= selEnd) {
+		return const_cast<Highlight*>(&fSelection);
+	}
+
 	for (int32 i = 0; Highlight* highlight = fHighlights.ItemAt(i); i++) {
+		if (highlight == &fSelection || highlight->IsEmpty())
+			continue;
 		if (highlight->RangeContains(pos))
 			return highlight;
 	}
@@ -3168,10 +3263,28 @@ TermView::Highlight*
 TermView::_CheckHighlightRegion(int32 row, int32 firstColumn,
 	int32& lastColumn) const
 {
+	// The selection is stored in absolute screen coordinates; the render
+	// state gives the selected range per viewport row (inclusive columns).
+	int32 selStart, selEnd;
+	if (fTextBuffer->GetRowSelection(row, selStart, selEnd)) {
+		if (firstColumn < selStart) {
+			if (lastColumn >= selStart) {
+				// region starts before the selection, but intersects with it
+				lastColumn = selStart - 1;
+				return NULL;
+			}
+		} else if (firstColumn <= selEnd) {
+			// region starts in the selection
+			if (lastColumn > selEnd)
+				lastColumn = selEnd;
+			return const_cast<Highlight*>(&fSelection);
+		}
+	}
+
 	Highlight* nextHighlight = NULL;
 
 	for (int32 i = 0; Highlight* highlight = fHighlights.ItemAt(i); i++) {
-		if (highlight->IsEmpty())
+		if (highlight == &fSelection || highlight->IsEmpty())
 			continue;
 
 		if (row == highlight->Start().y && firstColumn < highlight->Start().x
@@ -3205,17 +3318,11 @@ TermView::_CheckHighlightRegion(int32 row, int32 firstColumn,
 void
 TermView::GetFrameSize(float *width, float *height) const
 {
-	int32 historySize;
-	{
-		BAutolock _(fTextBuffer);
-		historySize = fTextBuffer->HistorySize();
-	}
-
 	if (width != NULL)
 		*width = fColumns * fFontWidth;
 
 	if (height != NULL)
-		*height = (fRows + historySize) * fFontHeight;
+		*height = fRows * fFontHeight;
 }
 
 
@@ -3224,31 +3331,47 @@ bool
 TermView::Find(const BString &str, bool forwardSearch, bool matchCase,
 	bool matchWord)
 {
+	// libghostty's search is always ASCII case-insensitive and has no
+	// whole-word matching, so the match case / match word settings are
+	// ignored.
+	(void)matchCase;
+	(void)matchWord;
+
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty == NULL)
+		return false;
+
 	TextBufferSyncLocker _(this);
 	_SynchronizeWithTextBuffer(0, -1);
 
-	TermPos start;
-	if (_HasSelection()) {
-		if (forwardSearch)
-			start = fSelection.End();
-		else
-			start = fSelection.Start();
-	} else {
-		// search from the very beginning/end
-		if (forwardSearch)
-			start = TermPos(0, -fTextBuffer->HistorySize());
-		else
-			start = TermPos(0, fTextBuffer->Height());
-	}
-
-	TermPos matchStart, matchEnd;
-	if (!fTextBuffer->Find(str.String(), start, forwardSearch, matchCase,
-			matchWord, matchStart, matchEnd)) {
+	if (!ghostty->SearchSetNeedle(str.String()))
 		return false;
-	}
+	if (!ghostty->SearchRun())
+		return false;
 
-	_Select(matchStart, matchEnd, false, true);
-	_ScrollToRange(fSelection.Start(), fSelection.End());
+	// libghostty's "next" moves toward older content; "search forward"
+	// means toward newer content (down).
+	bool found = forwardSearch ? ghostty->SearchSelectPrev()
+		: ghostty->SearchSelectNext();
+	if (!found)
+		return false;
+
+	GhosttySelection match;
+	if (!ghostty->SearchSelectedMatch(match))
+		return false;
+	ghostty->SetSelection(match);
+
+	// The search scrolls the viewport to the match if needed; refresh the
+	// buffer from the render state and redraw.
+	ghostty->Update(fTextBuffer);
+	fTextBuffer->DirtyInfo().Reset();
+	Invalidate();
+	_UpdateScrollBarRange();
+	fCursor = fTextBuffer->Cursor();
+	_ActivateCursor(false);
+	_SyncSelectionFromTerminal();
+	fInitialSelectionStart = fSelection.Start();
+	fInitialSelectionEnd = fSelection.End();
 
 	return true;
 }
@@ -3271,14 +3394,8 @@ TermView::_GetSelectionText(BString& text) const
 	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
 	if (ghostty == NULL)
 		return false;
-	// Selection ranges are stored in viewport rows for now; convert to
-	// absolute screen rows for libghostty.
-	int32 offset = _ScreenRow(0);
-	TermPos start(fSelection.Start());
-	TermPos end(fSelection.End());
-	start.y += offset;
-	end.y += offset;
-	return ghostty->SelectionText(start, end, text);
+	return ghostty->SelectionText(fSelection.Start(), fSelection.End(),
+		text);
 }
 
 
@@ -3307,8 +3424,8 @@ TermView::InitiateDrag()
 	message.AddData("text/plain", B_MIME_TYPE, copyStr.String(),
 		copyStr.Length());
 
-	BPoint start = _ConvertFromTerminal(fSelection.Start());
-	BPoint end = _ConvertFromTerminal(fSelection.End());
+	BPoint start = _ConvertFromTerminal(_ViewportPos(fSelection.Start()));
+	BPoint end = _ConvertFromTerminal(_ViewportPos(fSelection.End()));
 
 	BRect rect;
 	if (fSelection.Start().y == fSelection.End().y)
@@ -3333,48 +3450,6 @@ TermView::_ScrollTo(float y, bool scrollGfx)
 		fScrollBar->SetValue(y);
 	else
 		ScrollTo(BPoint(0, y));
-}
-
-
-void
-TermView::_ScrollToRange(TermPos start, TermPos end)
-{
-	if (start > end)
-		std::swap(start, end);
-
-	float startY = _LineOffset(start.y);
-	float endY = _LineOffset(end.y) + fFontHeight - 1;
-	float height = Bounds().Height();
-
-	if (endY - startY > height) {
-		// The range is greater than the height. Scroll to the closest border.
-
-		// already as good as it gets?
-		if (startY <= 0 && endY >= height)
-			return;
-
-		if (startY > 0) {
-			// scroll down to align the start with the top of the view
-			_ScrollTo(fScrollOffset + startY, true);
-		} else {
-			// scroll up to align the end with the bottom of the view
-			_ScrollTo(fScrollOffset + endY - height, true);
-		}
-	} else {
-		// The range is smaller than the height.
-
-		// already visible?
-		if (startY >= 0 && endY <= height)
-			return;
-
-		if (startY < 0) {
-			// scroll up to make the start visible
-			_ScrollTo(fScrollOffset + startY, true);
-		} else {
-			// scroll down to make the end visible
-			_ScrollTo(fScrollOffset + endY - height, true);
-		}
-	}
 }
 
 

@@ -170,6 +170,27 @@ public:
 									TermPos& start, TermPos& end);
 			bool				SelectAll(GhosttySelection& selection);
 
+			// Current selection as an exclusive [start, end) screen range.
+			// Returns false when there is no selection.
+			bool				SelectionRange(TermPos& start, TermPos& end);
+
+			// Install an exclusive [start, end) screen range as the terminal's
+			// selection. An empty range clears the selection.
+			void				SetSelectionRange(const TermPos& start,
+									const TermPos& end);
+
+			// Runtime scrollback limit change.
+			void				SetScrollbackMaxLines(int32 lines);
+
+			// Search (active area + scrollback, ASCII case-insensitive).
+			bool				SearchSetNeedle(const char* needle);
+			bool				SearchRun();
+			// Select the next (older) / previous (newer) match and scroll the
+			// viewport to it. Returns false if there are no matches.
+			bool				SearchSelectNext();
+			bool				SearchSelectPrev();
+			bool				SearchSelectedMatch(GhosttySelection& selection);
+
 			// Format the text in the exclusive [start, end) screen range as
 			// plain text (soft-wrapped lines joined, trailing whitespace
 			// trimmed), matching what Ghostty copies to the clipboard.
@@ -209,6 +230,7 @@ private:
 			GhosttyKeyEvent		fKeyEvent;
 			GhosttyMouseEncoder	fMouseEncoder;
 			GhosttyMouseEvent	fMouseEvent;
+			GhosttySearch		fSearch;
 			uint32				fCellWidthPx;
 			uint32				fCellHeightPx;
 			mutable BLocker		fLocker;

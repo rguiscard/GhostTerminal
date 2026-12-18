@@ -177,6 +177,13 @@ public:
 			void				BridgeSetCursor(int32 x, int32 y);
 			void				BridgeMarkDirty(int32 top, int32 bottom,
 									bool invalidateAll);
+			// Per-row selection range (inclusive columns) from the render
+			// state, used for drawing the selection.
+			void				BridgeSetRowSelection(int32 row,
+									int32 startX, int32 endX);
+			void				BridgeClearRowSelection(int32 row);
+			bool				GetRowSelection(int32 row, int32& startX,
+									int32& endX) const;
 			void				BridgeClearScreen();
 			void				BridgeSetImages(
 									const TerminalImagePlacement* placements,
@@ -204,6 +211,7 @@ protected:
 
 			status_t			_ResizeHistory(int32 width,
 									int32 historyCapacity);
+			void				_ResizeRowSelection(int32 height);
 			status_t			_ResizeSimple(int32 width, int32 height,
 									int32 historyCapacity);
 			status_t			_ResizeRewrap(int32 width, int32 height,
@@ -255,6 +263,10 @@ protected:
 			// image placements on the visible screen (owned)
 			TerminalImagePlacement* fImages;
 			int32				fImageCount;
+
+			// selection range per screen row (inclusive columns), -1 = none
+			int32*				fRowSelStart;
+			int32*				fRowSelEnd;
 };
 
 

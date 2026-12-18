@@ -63,6 +63,7 @@ GhosttyVT::GhosttyVT()
 	fKeyEvent(NULL),
 	fMouseEncoder(NULL),
 	fMouseEvent(NULL),
+	fSearch(NULL),
 	fCellWidthPx(0),
 	fCellHeightPx(0),
 	fLocker("GhosttyVT"),
@@ -157,6 +158,13 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 		return B_NO_MEMORY;
 	}
 
+	result = ghostty_search_new(NULL, &fSearch, fTerminal);
+	if (result != GHOSTTY_SUCCESS || fSearch == NULL) {
+		fSearch = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
 	_InstallCallbacks();
 
 	if (scrollbackLines > 0) {
@@ -172,6 +180,10 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 void
 GhosttyVT::Free()
 {
+	if (fSearch != NULL) {
+		ghostty_search_free(fSearch);
+		fSearch = NULL;
+	}
 	if (fMouseEvent != NULL) {
 		ghostty_mouse_event_free(fMouseEvent);
 		fMouseEvent = NULL;
@@ -749,6 +761,18 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 		}
 
 		buffer->BridgeSetLine(viewportY, cells, length, false);
+
+		// Row-local selection range (inclusive columns) for drawing.
+		GhosttyRenderStateRowSelection rowSelection = GHOSTTY_INIT_SIZED(
+			GhosttyRenderStateRowSelection);
+		if (ghostty_render_state_row_get(fRowIterator,
+				GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION,
+				&rowSelection) == GHOSTTY_SUCCESS) {
+			buffer->BridgeSetRowSelection(viewportY, rowSelection.start_x,
+				rowSelection.end_x);
+		} else {
+			buffer->BridgeClearRowSelection(viewportY);
+		}
 
 		if (viewportY < dirtyTop)
 			dirtyTop = viewportY;
@@ -1422,4 +1446,174 @@ GhosttyVT::_ReadCursorPos() const
 		return TermPos((int32)cursor.viewport_x, (int32)cursor.viewport_y);
 	}
 	return TermPos(-1, -1);
+}
+
+
+bool
+GhosttyVT::SelectionRange(TermPos& start, TermPos& end)
+{
+	GhosttySelection selection;
+	if (!GetSelection(selection))
+		return false;
+	return _SelectionToRange(selection, start, end);
+}
+
+
+void
+GhosttyVT::SetSelectionRange(const TermPos& start, const TermPos& end)
+{
+	if (fTerminal == NULL)
+		return;
+
+	if (!(start < end)) {
+		ClearSelection();
+		return;
+	}
+
+	Lock();
+
+	GhosttySelection selection;
+	memset(&selection, 0, sizeof(selection));
+	bool ok = _ScreenPosToGridRef(start.x, start.y, selection.start);
+	if (ok) {
+		// The range end is exclusive; the selection end cell is the cell
+		// just before it.
+		int32 columns = Columns();
+		TermPos inclusive(end);
+		if (inclusive.x > 0) {
+			inclusive.x--;
+		} else {
+			inclusive.y--;
+			inclusive.x = columns - 1;
+		}
+
+		// Walk back until we find a valid cell (the end may be past the
+		// last written cell of a row).
+		ok = false;
+		while (inclusive.y >= start.y) {
+			if (inclusive.x < 0) {
+				inclusive.y--;
+				inclusive.x = columns - 1;
+				continue;
+			}
+			if (_ScreenPosToGridRef(inclusive.x, inclusive.y,
+					selection.end)) {
+				ok = true;
+				break;
+			}
+			inclusive.x--;
+		}
+	}
+
+	if (ok) {
+		selection.rectangle = false;
+		ghostty_terminal_set(fTerminal, GHOSTTY_TERMINAL_OPT_SELECTION,
+			&selection);
+	} else {
+		ghostty_terminal_set(fTerminal, GHOSTTY_TERMINAL_OPT_SELECTION, NULL);
+	}
+
+	Unlock();
+}
+
+
+void
+GhosttyVT::SetScrollbackMaxLines(int32 lines)
+{
+	if (fTerminal == NULL)
+		return;
+
+	size_t maxLines = lines > 0 ? (size_t)lines : SIZE_MAX;
+	Lock();
+	ghostty_terminal_set(fTerminal,
+		GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &maxLines);
+	Unlock();
+}
+
+
+bool
+GhosttyVT::SearchSetNeedle(const char* needle)
+{
+	if (fSearch == NULL)
+		return false;
+
+	Lock();
+	GhosttyString string = { (const uint8_t*)needle,
+		needle != NULL ? strlen(needle) : 0 };
+	bool result = ghostty_search_set(fSearch, GHOSTTY_SEARCH_OPT_NEEDLE,
+		&string) == GHOSTTY_SUCCESS;
+	Unlock();
+	return result;
+}
+
+
+bool
+GhosttyVT::SearchRun()
+{
+	if (fSearch == NULL)
+		return false;
+
+	Lock();
+	bool result = true;
+	for (int round = 0; round < 1000; round++) {
+		if (ghostty_search_feed(fSearch) != GHOSTTY_SUCCESS) {
+			result = false;
+			break;
+		}
+
+		GhosttySearchStatus status = GHOSTTY_SEARCH_STATUS_RUNNING;
+		for (int i = 0; i < 100000; i++) {
+			if (ghostty_search_tick(fSearch, &status) != GHOSTTY_SUCCESS) {
+				result = false;
+				break;
+			}
+			if (status != GHOSTTY_SEARCH_STATUS_RUNNING)
+				break;
+		}
+		if (!result || status == GHOSTTY_SEARCH_STATUS_COMPLETE)
+			break;
+	}
+	Unlock();
+	return result;
+}
+
+
+bool
+GhosttyVT::SearchSelectNext()
+{
+	if (fSearch == NULL)
+		return false;
+
+	Lock();
+	bool result = ghostty_search_select_next(fSearch) == GHOSTTY_SUCCESS;
+	Unlock();
+	return result;
+}
+
+
+bool
+GhosttyVT::SearchSelectPrev()
+{
+	if (fSearch == NULL)
+		return false;
+
+	Lock();
+	bool result = ghostty_search_select_prev(fSearch) == GHOSTTY_SUCCESS;
+	Unlock();
+	return result;
+}
+
+
+bool
+GhosttyVT::SearchSelectedMatch(GhosttySelection& selection)
+{
+	memset(&selection, 0, sizeof(selection));
+	if (fSearch == NULL)
+		return false;
+
+	Lock();
+	bool result = ghostty_search_get(fSearch,
+		GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &selection) == GHOSTTY_SUCCESS;
+	Unlock();
+	return result;
 }

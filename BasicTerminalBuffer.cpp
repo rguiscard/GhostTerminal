@@ -111,7 +111,9 @@ BasicTerminalBuffer::BasicTerminalBuffer()
 	fEncoding(M_UTF8),
 	fCaptureFile(-1),
 	fImages(NULL),
-	fImageCount(0)
+	fImageCount(0),
+	fRowSelStart(NULL),
+	fRowSelEnd(NULL)
 {
 }
 
@@ -122,6 +124,8 @@ BasicTerminalBuffer::~BasicTerminalBuffer()
 	_FreeLines(fScreen, fHeight);
 	delete[] fTabStops;
 	delete[] fImages;
+	delete[] fRowSelStart;
+	delete[] fRowSelEnd;
 
 	if (fCaptureFile >= 0)
 		close(fCaptureFile);
@@ -150,6 +154,8 @@ BasicTerminalBuffer::Init(int32 width, int32 height, int32 historySize)
 	fScreen = _AllocateLines(width, height);
 	if (fScreen == NULL)
 		return B_NO_MEMORY;
+
+	_ResizeRowSelection(height);
 
 	if (historySize > 0) {
 		fHistory = new(std::nothrow) HistoryBuffer;
@@ -796,6 +802,8 @@ BasicTerminalBuffer::_ResizeSimple(int32 width, int32 height,
 	fWidth = width;
 	fHeight = height;
 
+	_ResizeRowSelection(height);
+
 	fScrollTop = 0;
 	fScrollBottom = fHeight - 1;
 
@@ -1003,6 +1011,8 @@ BasicTerminalBuffer::_ResizeRewrap(int32 width, int32 height,
 //debug_printf("  width %ld -> %ld\n", fWidth, width);
 	fHeight = height;
 	fWidth = width;
+
+	_ResizeRowSelection(height);
 
 	fScrollTop = 0;
 	fScrollBottom = fHeight - 1;
@@ -1514,4 +1524,68 @@ int32
 BasicTerminalBuffer::BridgeHistoryCapacity() const
 {
 	return fHistory != NULL ? fHistory->Capacity() : 0;
+}
+
+
+void
+BasicTerminalBuffer::_ResizeRowSelection(int32 height)
+{
+	delete[] fRowSelStart;
+	delete[] fRowSelEnd;
+	fRowSelStart = NULL;
+	fRowSelEnd = NULL;
+
+	if (height <= 0)
+		return;
+
+	fRowSelStart = new(std::nothrow) int32[height];
+	fRowSelEnd = new(std::nothrow) int32[height];
+	if (fRowSelStart == NULL || fRowSelEnd == NULL) {
+		delete[] fRowSelStart;
+		delete[] fRowSelEnd;
+		fRowSelStart = NULL;
+		fRowSelEnd = NULL;
+		return;
+	}
+
+	for (int32 i = 0; i < height; i++) {
+		fRowSelStart[i] = -1;
+		fRowSelEnd[i] = -1;
+	}
+}
+
+
+void
+BasicTerminalBuffer::BridgeSetRowSelection(int32 row, int32 startX, int32 endX)
+{
+	if (fRowSelStart == NULL || row < 0 || row >= fHeight)
+		return;
+
+	fRowSelStart[row] = startX;
+	fRowSelEnd[row] = endX;
+}
+
+
+void
+BasicTerminalBuffer::BridgeClearRowSelection(int32 row)
+{
+	if (fRowSelStart == NULL || row < 0 || row >= fHeight)
+		return;
+
+	fRowSelStart[row] = -1;
+	fRowSelEnd[row] = -1;
+}
+
+
+bool
+BasicTerminalBuffer::GetRowSelection(int32 row, int32& startX, int32& endX) const
+{
+	if (fRowSelStart == NULL || row < 0 || row >= fHeight
+		|| fRowSelStart[row] < 0) {
+		return false;
+	}
+
+	startX = fRowSelStart[row];
+	endX = fRowSelEnd[row];
+	return true;
 }

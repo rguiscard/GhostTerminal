@@ -196,6 +196,10 @@ private:
 			int32				_ScreenRow(int32 viewportRow) const;
 			TermPos				_ConvertToTerminal(const BPoint& point) const;
 	inline	BPoint				_ConvertFromTerminal(const TermPos& pos) const;
+			// viewport (buffer) row <-> absolute screen row
+			TermPos				_ScreenPos(const TermPos& viewportPos) const;
+			TermPos				_ViewportPos(const TermPos& screenPos) const;
+			TermPos				_ConvertToScreen(const BPoint& point) const;
 
 	inline	void				_InvalidateTextRect(int32 x1, int32 y1,
 									int32 x2, int32 y2);
@@ -240,6 +244,9 @@ private:
 			void				_DoPrint(BRect updateRect);
 			void				_UpdateScrollBarRange();
 			void				_ResetScrollBarCache();
+			void				_InvalidateScreenRange(const TermPos& start,
+									const TermPos& end);
+			void				_SyncSelectionFromTerminal();
 			void				_PushColorsToGhostty();
 			void				_SecondaryMouseButtonDropped(BMessage* message);
 			void				_DoSecondaryMouseDropAction(BMessage* message);
@@ -277,7 +284,6 @@ private:
 			void				_UpdateSIGWINCH();
 
 			void				_ScrollTo(float y, bool scrollGfx);
-			void				_ScrollToRange(TermPos start, TermPos end);
 
 			void				_SendMouseEvent(BPoint where, int32 buttons,
 									int32 modifiers, bool motion,

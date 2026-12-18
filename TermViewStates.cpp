@@ -597,7 +597,7 @@ TermView::SelectState::Prepare(BPoint where, int32 modifiers)
 	fView->Window()->CurrentMessage()->FindInt32("clicks", &clicks);
 
 	if (fView->_HasSelection()) {
-		TermPos inPos = fView->_ConvertToTerminal(where);
+		TermPos inPos = fView->_ConvertToScreen(where);
 		if (fView->fSelection.RangeContains(inPos)) {
 			if (modifiers & B_CONTROL_KEY) {
 				BPoint p;
@@ -628,7 +628,7 @@ TermView::SelectState::Prepare(BPoint where, int32 modifiers)
 	fView->SetMouseEventMask(B_POINTER_EVENTS | B_KEYBOARD_EVENTS,
 		B_NO_POINTER_HISTORY | B_LOCK_WINDOW_FOCUS);
 
-	TermPos clickPos = fView->_ConvertToTerminal(where);
+	TermPos clickPos = fView->_ConvertToScreen(where);
 
 	if (modifiers & B_SHIFT_KEY) {
 		fView->fInitialSelectionStart = clickPos;
@@ -730,7 +730,7 @@ TermView::SelectState::MouseMoved(BPoint where, uint32 transit,
 					fView->fInitialSelectionEnd, true, true);
 			}
 
-			fView->_ExtendSelection(fView->_ConvertToTerminal(where), true,
+			fView->_ExtendSelection(fView->_ConvertToScreen(where), true,
 				true);
 			break;
 		}
@@ -778,10 +778,10 @@ TermView::SelectState::_AutoScrollUpdate()
 		fView->_ScrollTo(value + fView->fAutoScrollSpeed, true);
 		if (fView->fAutoScrollSpeed < 0) {
 			fView->_ExtendSelection(
-				fView->_ConvertToTerminal(BPoint(0, 0)), true, true);
+				fView->_ConvertToScreen(BPoint(0, 0)), true, true);
 		} else {
 			fView->_ExtendSelection(
-				fView->_ConvertToTerminal(fView->Bounds().RightBottom()), true,
+				fView->_ConvertToScreen(fView->Bounds().RightBottom()), true,
 				true);
 		}
 	}
