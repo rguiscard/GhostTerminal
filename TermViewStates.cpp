@@ -155,17 +155,11 @@ TermView::StandardBaseState::StandardBaseState(TermView* view)
 bool
 TermView::StandardBaseState::_StandardMouseMoved(BPoint where, int32 modifiers)
 {
-	bool reportButtonMouseEvent = fView->TextBuffer()->IsMouseMode(MOUSE_MODE_BUTTON_EVENT);
-	bool reportAnyMouseEvent = fView->TextBuffer()->IsMouseMode(MOUSE_MODE_ANY_EVENT);
-	if (!reportButtonMouseEvent && !reportAnyMouseEvent)
+	if (!fView->TextBuffer()->IsMouseMotionTracking())
 		return false;
 
-	TermPos clickPos = fView->_ConvertToTerminal(where);
-	if (fView->fPrevPos.x != clickPos.x || fView->fPrevPos.y != clickPos.y) {
-		fView->_SendMouseEvent(where, fView->fMouseButtons, modifiers, true,
-			false);
-	}
-	fView->fPrevPos = clickPos;
+	fView->_SendMouseEvent(where, fView->fMouseButtons, modifiers, true,
+		false);
 	return true;
 }
 
@@ -524,7 +518,7 @@ TermView::DefaultState::KeyDown(const char* bytes, int32 numBytes)
 void
 TermView::DefaultState::MouseDown(BPoint where, int32 buttons, int32 modifiers)
 {
-	if (!fView->TextBuffer()->IsMouseMode(MOUSE_MODE_OFF)) {
+	if (fView->TextBuffer()->IsMouseTracking()) {
 		fView->_SendMouseEvent(where, buttons, modifiers, false, false);
 		return;
 	}
@@ -557,7 +551,7 @@ TermView::DefaultState::MouseMoved(BPoint where, uint32 transit,
 void
 TermView::DefaultState::MouseUp(BPoint where, int32 buttons)
 {
-	if (!fView->TextBuffer()->IsMouseMode(MOUSE_MODE_OFF)) {
+	if (fView->TextBuffer()->IsMouseTracking()) {
 		fView->_SendMouseEvent(where, buttons, 0, false, true);
 	}
 }
@@ -764,11 +758,7 @@ TermView::SelectState::MouseUp(BPoint where, int32 buttons)
 	// When releasing the first mouse button, we copy the selected text to the
 	// clipboard.
 
-	bool reportButtonMouseEvent = fView->TextBuffer()->IsMouseMode(MOUSE_MODE_BUTTON_EVENT);
-	bool reportAnyMouseEvent = fView->TextBuffer()->IsMouseMode(MOUSE_MODE_ANY_EVENT);
-	bool reportNormalMouseEvent = fView->TextBuffer()->IsMouseMode(MOUSE_MODE_NORMAL);
-
-	if (reportAnyMouseEvent || reportButtonMouseEvent || reportNormalMouseEvent) {
+	if (fView->TextBuffer()->IsMouseTracking()) {
 		fView->_SendMouseEvent(where, 0, 0, false, true);
 	} else if ((buttons & B_PRIMARY_MOUSE_BUTTON) == 0
 		&& (fView->fMouseButtons & B_PRIMARY_MOUSE_BUTTON) != 0) {

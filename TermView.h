@@ -373,7 +373,6 @@ private:
 			// mouse
 			int32				fMouseButtons;
 			int32				fModifiers;
-			TermPos				fPrevPos;
 			BClipboard*			fMouseClipboard;
 
 			// states

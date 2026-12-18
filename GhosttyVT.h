@@ -72,6 +72,8 @@ public:
 			bool				IsAlternateScreenActive() const;
 			void				GetTitle(BString& title) const;
 			bool				GetMode(GhosttyMode mode) const;
+			bool				IsMouseTracking() const;
+			bool				IsMouseMotionTracking() const;
 			bool				KittyKeyboardEnabled() const;
 			bool				KittyGraphicsEnabled() const;
 

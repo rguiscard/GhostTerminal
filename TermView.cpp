@@ -293,7 +293,6 @@ TermView::_InitObject(const ShellParameters& shellParameters)
 	fConsiderClockedSync = false;
 	fSelection.SetHighlighter(this);
 	fSelection.SetRange(TermPos(0, 0), TermPos(0, 0));
-	fPrevPos = TermPos(-1, - 1);
 	fKeymap = NULL;
 	fKeymapChars = NULL;
 	fUseOptionAsMetaKey = false;
@@ -2112,7 +2111,7 @@ TermView::MessageReceived(BMessage *message)
 			bool alternateScroll = fTextBuffer->IsMode(MODE_ALTERNATE_SCROLL);
 			float deltaY = 0;
 			bool alternateScreenActive = fTextBuffer->IsAlternateScreenActive();
-			bool mouseOff = fTextBuffer->IsMouseMode(MOUSE_MODE_OFF);
+			bool mouseOff = !fTextBuffer->IsMouseTracking();
 			locker.Unlock();
 
 			if (mouseOff && alternateScroll && alternateScreenActive

@@ -45,7 +45,8 @@ public:
 			inline const rgb_color*
 								Palette() const { return fColorsPalette; }
 
-			bool				IsMouseMode(MouseMode mouseMode) const;
+			bool				IsMouseTracking() const;
+			bool				IsMouseMotionTracking() const;
 
 			void				NotifyQuit(int32 reason);
 			void				NotifyBufferChanged();

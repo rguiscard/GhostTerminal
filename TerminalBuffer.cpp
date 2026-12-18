@@ -148,28 +148,22 @@ TerminalBuffer::SetEncoding(int encoding)
 
 
 bool
-TerminalBuffer::IsMouseMode(MouseMode mouseMode) const
+TerminalBuffer::IsMouseTracking() const
 {
-	if (fGhostty == NULL)
-		return mouseMode == MOUSE_MODE_OFF;
+	if (fGhostty != NULL)
+		return fGhostty->IsMouseTracking();
 
-	switch (mouseMode) {
-		case MOUSE_MODE_OFF:
-			return !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_X10)
-				&& !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_NORMAL)
-				&& !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_BUTTON)
-				&& !fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_ANY);
-		case MOUSE_MODE_X10:
-			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_X10);
-		case MOUSE_MODE_NORMAL:
-			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_NORMAL);
-		case MOUSE_MODE_BUTTON_EVENT:
-			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_BUTTON);
-		case MOUSE_MODE_ANY_EVENT:
-			return fGhostty->GetMode(GHOSTTY_MODE_MOUSE_EVENT_ANY);
-		default:
-			return false;
-	}
+	return false;
+}
+
+
+bool
+TerminalBuffer::IsMouseMotionTracking() const
+{
+	if (fGhostty != NULL)
+		return fGhostty->IsMouseMotionTracking();
+
+	return false;
 }
 
 

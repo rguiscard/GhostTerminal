@@ -380,6 +380,31 @@ GhosttyVT::GetMode(GhosttyMode mode) const
 
 
 bool
+GhosttyVT::IsMouseTracking() const
+{
+	if (fTerminal == NULL)
+		return false;
+
+	fLocker.Lock();
+	bool tracking = false;
+	bool result = ghostty_terminal_get(fTerminal,
+		GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking) == GHOSTTY_SUCCESS
+		&& tracking;
+	fLocker.Unlock();
+
+	return result;
+}
+
+
+bool
+GhosttyVT::IsMouseMotionTracking() const
+{
+	return GetMode(GHOSTTY_MODE_MOUSE_EVENT_BUTTON)
+		|| GetMode(GHOSTTY_MODE_MOUSE_EVENT_ANY);
+}
+
+
+bool
 GhosttyVT::KittyKeyboardEnabled() const
 {
 	if (fTerminal == NULL)

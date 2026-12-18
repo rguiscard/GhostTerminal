@@ -243,15 +243,6 @@ enum {
 #define FORECOLORED(x) ((x) << 16)
 #define BACKCOLORED(x) ((x) << 24)
 
-// Mouse events to report
-enum MouseMode {
-	MOUSE_MODE_OFF,
-	MOUSE_MODE_X10,
-	MOUSE_MODE_NORMAL,
-	MOUSE_MODE_BUTTON_EVENT,
-	MOUSE_MODE_ANY_EVENT
-};
-
 // Wheel up/down "buttons"
 enum {
 	MOUSE_WHEEL_UP = 1,
