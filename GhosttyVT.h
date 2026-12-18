@@ -17,6 +17,7 @@
 #include <ghostty/vt.h>
 
 #include "TerminalLine.h"
+#include "TermPos.h"
 
 
 class BString;
@@ -141,6 +142,24 @@ public:
 									bool bracketed, uint8_t* buffer,
 									size_t bufferLen);
 
+			// Selection. Coordinates are buffer coordinates: x = column,
+			// y = row where 0..rows-1 is the screen and negative values are
+			// history (-1 is the newest history row).
+
+			// Derive the word/line selection at a buffer position using
+			// libghostty's selection rules. On success returns the exclusive
+			// [start, end) range in buffer coordinates.
+			bool				SelectWordAt(int32 x, int32 y,
+									TermPos& start, TermPos& end);
+			bool				SelectLineAt(int32 x, int32 y,
+									TermPos& start, TermPos& end);
+
+			// Format the text in the exclusive [start, end) buffer range as
+			// plain text (soft-wrapped lines joined, trailing whitespace
+			// trimmed), matching what Ghostty copies to the clipboard.
+			bool				SelectionText(const TermPos& start,
+									const TermPos& end, BString& text) const;
+
 			// Locking
 			void				Lock();
 			void				Unlock();
@@ -159,6 +178,12 @@ private:
 									TerminalCell* cells, int32& length);
 			bool				_ReadHyperlinkUri(int32 screenY, int32 column,
 									BString& uri);
+			bool				_BufferPosToGridRef(int32 x, int32 y,
+									GhosttyGridRef& ref) const;
+			bool				_GridRefToBufferPos(const GhosttyGridRef& ref,
+									TermPos& pos) const;
+			bool				_SelectionToRange(const GhosttySelection& sel,
+									TermPos& start, TermPos& end) const;
 
 private:
 			GhosttyTerminal		fTerminal;

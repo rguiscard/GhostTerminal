@@ -252,6 +252,7 @@ private:
 
 			// selection
 			float				_MouseDistanceSinceLastClick(BPoint where);
+			bool				_GetSelectionText(BString& text) const;
 			void				_Select(TermPos start, TermPos end,
 									bool inclusive, bool setInitialSelection);
 			void				_ExtendSelection(TermPos, bool inclusive,

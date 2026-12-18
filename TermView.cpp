@@ -896,8 +896,7 @@ TermView::Copy(BClipboard *clipboard)
 		return;
 
 	BString copyStr;
-	fTextBuffer->GetStringFromRegion(copyStr, fSelection.Start(),
-		fSelection.End());
+	_GetSelectionText(copyStr);
 
 	if (clipboard->Lock()) {
 		BMessage *clipMsg = NULL;
@@ -3003,7 +3002,8 @@ TermView::_SelectWord(BPoint where, bool extend, bool useInitialSelection)
 
 	TermPos pos = _ConvertToTerminal(where);
 	TermPos start, end;
-	if (!fTextBuffer->FindWord(pos, fCharClassifier, true, start, end))
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty == NULL || !ghostty->SelectWordAt(pos.x, pos.y, start, end))
 		return;
 
 	if (extend) {
@@ -3025,8 +3025,11 @@ TermView::_SelectWord(BPoint where, bool extend, bool useInitialSelection)
 void
 TermView::_SelectLine(BPoint where, bool extend, bool useInitialSelection)
 {
-	TermPos start = TermPos(0, _ConvertToTerminal(where).y);
-	TermPos end = TermPos(0, start.y + 1);
+	TermPos pos = _ConvertToTerminal(where);
+	TermPos start, end;
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty == NULL || !ghostty->SelectLineAt(pos.x, pos.y, start, end))
+		return;
 
 	if (extend) {
 		if (start
@@ -3185,7 +3188,19 @@ TermView::GetSelection(BString &str) const
 {
 	str.SetTo("");
 	BAutolock _(fTextBuffer);
-	fTextBuffer->GetStringFromRegion(str, fSelection.Start(), fSelection.End());
+	_GetSelectionText(str);
+}
+
+
+bool
+TermView::_GetSelectionText(BString& text) const
+{
+	text.SetTo("");
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty == NULL)
+		return false;
+	return ghostty->SelectionText(fSelection.Start(), fSelection.End(),
+		text);
 }
 
 
@@ -3208,8 +3223,7 @@ TermView::InitiateDrag()
 	BAutolock _(fTextBuffer);
 
 	BString copyStr("");
-	fTextBuffer->GetStringFromRegion(copyStr, fSelection.Start(),
-		fSelection.End());
+	_GetSelectionText(copyStr);
 
 	BMessage message(B_MIME_DATA);
 	message.AddData("text/plain", B_MIME_TYPE, copyStr.String(),

@@ -1256,3 +1256,197 @@ GhosttyVT::EncodePaste(char* data, size_t len, bool bracketed,
 		return written;
 	return 0;
 }
+
+
+bool
+GhosttyVT::_BufferPosToGridRef(int32 x, int32 y, GhosttyGridRef& ref) const
+{
+	if (fTerminal == NULL || x < 0)
+		return false;
+
+	// Buffer rows are relative to the top of the screen; the libghostty
+	// "screen" coordinate space starts at the oldest history row.
+	int32 screenY = y + ScrollbackRows();
+	if (screenY < 0)
+		return false;
+
+	GhosttyPoint point;
+	point.tag = GHOSTTY_POINT_TAG_SCREEN;
+	point.value.coordinate.x = (uint16_t)x;
+	point.value.coordinate.y = (uint32_t)screenY;
+
+	ref = GhosttyGridRef{ NULL, 0, 0 };
+	return ghostty_terminal_grid_ref(fTerminal, point, &ref)
+		== GHOSTTY_SUCCESS;
+}
+
+
+bool
+GhosttyVT::_GridRefToBufferPos(const GhosttyGridRef& ref, TermPos& pos) const
+{
+	if (fTerminal == NULL)
+		return false;
+
+	GhosttyPointCoordinate coordinate;
+	if (ghostty_terminal_point_from_grid_ref(fTerminal, &ref,
+			GHOSTTY_POINT_TAG_SCREEN, &coordinate) != GHOSTTY_SUCCESS) {
+		return false;
+	}
+
+	pos.SetTo((int32)coordinate.x,
+		(int32)coordinate.y - ScrollbackRows());
+	return true;
+}
+
+
+bool
+GhosttyVT::_SelectionToRange(const GhosttySelection& sel, TermPos& start,
+	TermPos& end) const
+{
+	TermPos first, last;
+	if (!_GridRefToBufferPos(sel.start, first)
+		|| !_GridRefToBufferPos(sel.end, last)) {
+		return false;
+	}
+
+	if (last < first)
+		std::swap(first, last);
+
+	// libghostty selections are inclusive on both ends; our ranges are
+	// exclusive at the end.
+	start = first;
+	end = TermPos(last.x + 1, last.y);
+	return true;
+}
+
+
+bool
+GhosttyVT::SelectWordAt(int32 x, int32 y, TermPos& start, TermPos& end)
+{
+	if (fTerminal == NULL)
+		return false;
+
+	Lock();
+
+	bool result = false;
+	GhosttyGridRef ref;
+	if (_BufferPosToGridRef(x, y, ref)) {
+		GhosttyTerminalSelectWordOptions options =
+			GHOSTTY_INIT_SIZED(GhosttyTerminalSelectWordOptions);
+		options.ref = ref;
+
+		GhosttySelection selection;
+		memset(&selection, 0, sizeof(selection));
+		if (ghostty_terminal_select_word(fTerminal, &options, &selection)
+				== GHOSTTY_SUCCESS) {
+			result = _SelectionToRange(selection, start, end);
+		}
+	}
+
+	Unlock();
+	return result;
+}
+
+
+bool
+GhosttyVT::SelectLineAt(int32 x, int32 y, TermPos& start, TermPos& end)
+{
+	if (fTerminal == NULL)
+		return false;
+
+	Lock();
+
+	bool result = false;
+	GhosttyGridRef ref;
+	if (_BufferPosToGridRef(x, y, ref)) {
+		GhosttyTerminalSelectLineOptions options =
+			GHOSTTY_INIT_SIZED(GhosttyTerminalSelectLineOptions);
+		options.ref = ref;
+
+		GhosttySelection selection;
+		memset(&selection, 0, sizeof(selection));
+		if (ghostty_terminal_select_line(fTerminal, &options, &selection)
+				== GHOSTTY_SUCCESS) {
+			result = _SelectionToRange(selection, start, end);
+		}
+	}
+
+	Unlock();
+	return result;
+}
+
+
+bool
+GhosttyVT::SelectionText(const TermPos& start, const TermPos& end,
+	BString& text) const
+{
+	text.SetTo("");
+
+	if (fTerminal == NULL || !(start < end))
+		return false;
+
+	fLocker.Lock();
+
+	bool result = false;
+
+	GhosttySelection selection;
+	memset(&selection, 0, sizeof(selection));
+	if (_BufferPosToGridRef(start.x, start.y, selection.start)) {
+		// The range end is exclusive; the selection end cell is the cell
+		// just before it.
+		TermPos inclusive(end);
+		if (inclusive.x > 0) {
+			inclusive.x--;
+		} else {
+			inclusive.y--;
+			inclusive.x = Columns() - 1;
+		}
+
+		if (inclusive.y >= start.y
+			&& _BufferPosToGridRef(inclusive.x, inclusive.y,
+				selection.end)) {
+			selection.rectangle = false;
+
+			GhosttyFormatter formatter = NULL;
+			if (ghostty_formatter_terminal_new(NULL, &formatter, fTerminal)
+					== GHOSTTY_SUCCESS) {
+				GhosttyFormatterFormat emit = GHOSTTY_FORMATTER_FORMAT_PLAIN;
+				ghostty_formatter_set(formatter,
+					GHOSTTY_FORMATTER_OPT_EMIT, &emit);
+				bool unwrap = true;
+				ghostty_formatter_set(formatter,
+					GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap);
+				bool trim = true;
+				ghostty_formatter_set(formatter,
+					GHOSTTY_FORMATTER_OPT_TRIM, &trim);
+				ghostty_formatter_set(formatter,
+					GHOSTTY_FORMATTER_OPT_SELECTION, &selection);
+
+				size_t needed = 0;
+				GhosttyResult formatResult = ghostty_formatter_format_buf(
+					formatter, NULL, 0, &needed);
+				if (formatResult == GHOSTTY_SUCCESS) {
+					// Empty output.
+					result = true;
+				} else if (formatResult == GHOSTTY_OUT_OF_SPACE
+					&& needed > 0) {
+					uint8_t* buffer = new(std::nothrow) uint8_t[needed];
+					if (buffer != NULL) {
+						size_t written = 0;
+						if (ghostty_formatter_format_buf(formatter, buffer,
+								needed, &written) == GHOSTTY_SUCCESS) {
+							text.SetTo((const char*)buffer, (int32)written);
+							result = true;
+						}
+						delete[] buffer;
+					}
+				}
+
+				ghostty_formatter_free(formatter);
+			}
+		}
+	}
+
+	fLocker.Unlock();
+	return result;
+}
