@@ -251,12 +251,5 @@ TerminalBuffer::NotifyBufferChanged()
 status_t
 TerminalBuffer::ResizeTo(int32 width, int32 height)
 {
-	return ResizeTo(width, height, HistoryCapacity());
-}
-
-
-status_t
-TerminalBuffer::ResizeTo(int32 width, int32 height, int32 historyCapacity)
-{
-	return BasicTerminalBuffer::ResizeTo(width, height, historyCapacity);
+	return BasicTerminalBuffer::ResizeTo(width, height);
 }

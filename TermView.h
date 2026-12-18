@@ -363,10 +363,6 @@ private:
 			float				fAutoScrollSpeed;
 
 			// redraw management
-			bigtime_t			fLastSyncTime;
-			int32				fScrolledSinceLastSync;
-			BMessageRunner*		fSyncRunner;
-			bool				fConsiderClockedSync;
 
 			// selection
 			Highlight			fSelection;

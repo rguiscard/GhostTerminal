@@ -68,11 +68,8 @@ BasicTerminalBuffer::_LineAt(int32 index) const
 inline TerminalLine*
 BasicTerminalBuffer::_HistoryLineAt(int32 index, TerminalLine* lineBuffer) const
 {
-	if (index >= fHeight)
+	if (index < 0 || index >= fHeight)
 		return NULL;
-
-	if (index < 0 && fHistory != NULL)
-		return fHistory->GetTerminalLineAt(-index - 1, lineBuffer);
 
 	return _LineAt(index + fHeight);
 }
@@ -102,7 +99,7 @@ BasicTerminalBuffer::BasicTerminalBuffer()
 	fScrollBottom(0),
 	fScreen(NULL),
 	fScreenOffset(0),
-	fHistory(NULL),
+	fScrollbackLines(0),
 	fAttributes(),
 	fSoftWrappedCursor(false),
 	fAlternateScreenActive(false),
@@ -120,7 +117,6 @@ BasicTerminalBuffer::BasicTerminalBuffer()
 
 BasicTerminalBuffer::~BasicTerminalBuffer()
 {
-	delete fHistory;
 	_FreeLines(fScreen, fHeight);
 	delete[] fTabStops;
 	delete[] fImages;
@@ -133,12 +129,13 @@ BasicTerminalBuffer::~BasicTerminalBuffer()
 
 
 status_t
-BasicTerminalBuffer::Init(int32 width, int32 height, int32 historySize)
+BasicTerminalBuffer::Init(int32 width, int32 height, int32 scrollbackLines)
 {
 	status_t error;
 
 	fWidth = width;
 	fHeight = height;
+	fScrollbackLines = scrollbackLines;
 
 	fScrollTop = 0;
 	fScrollBottom = fHeight - 1;
@@ -157,16 +154,6 @@ BasicTerminalBuffer::Init(int32 width, int32 height, int32 historySize)
 
 	_ResizeRowSelection(height);
 
-	if (historySize > 0) {
-		fHistory = new(std::nothrow) HistoryBuffer;
-		if (fHistory == NULL)
-			return B_NO_MEMORY;
-
-		error = fHistory->Init(width, historySize);
-		if (error != B_OK)
-			return error;
-	}
-
 	error = SetDefaultTabStops(fWidth);
 	if (error != B_OK)
 		return error;
@@ -183,32 +170,48 @@ BasicTerminalBuffer::Init(int32 width, int32 height, int32 historySize)
 status_t
 BasicTerminalBuffer::ResizeTo(int32 width, int32 height)
 {
-	return ResizeTo(width, height, fHistory != NULL ? fHistory->Capacity() : 0);
-}
-
-
-status_t
-BasicTerminalBuffer::ResizeTo(int32 width, int32 height, int32 historyCapacity)
-{
 	if (height < kMinRowCount || height > kMaxRowCount
 			|| width < kMinColumnCount || width > kMaxColumnCount) {
 		return B_BAD_VALUE;
 	}
 
 	if (width == fWidth && height == fHeight)
-		return SetHistoryCapacity(historyCapacity);
+		return B_OK;
 
-	if (fAlternateScreenActive)
-		return _ResizeSimple(width, height, historyCapacity);
+	// The buffer only mirrors the visible viewport; the contents are
+	// repopulated from the render state right after a resize. Allocate new
+	// empty lines at the new size.
+	TerminalLine** lines = _AllocateLines(width, height);
+	if (lines == NULL)
+		return B_NO_MEMORY;
 
-	return _ResizeRewrap(width, height, historyCapacity);
-}
+	_FreeLines(fScreen, fHeight);
+	fScreen = lines;
+	fScreenOffset = 0;
 
+	for (int32 i = 0; i < height; i++)
+		fScreen[i]->Clear(fAttributes, width);
 
-status_t
-BasicTerminalBuffer::SetHistoryCapacity(int32 historyCapacity)
-{
-	return _ResizeHistory(fWidth, historyCapacity);
+	if (fWidth != width) {
+		status_t error = SetDefaultTabStops(width);
+		if (error != B_OK)
+			return error;
+	}
+
+	fWidth = width;
+	fHeight = height;
+	_ResizeRowSelection(height);
+
+	fScrollTop = 0;
+	fScrollBottom = fHeight - 1;
+
+	if (fCursor.x > width)
+		fCursor.x = width;
+	if (fCursor.y > height)
+		fCursor.y = height;
+	fSoftWrappedCursor = false;
+
+	return B_OK;
 }
 
 
@@ -222,55 +225,8 @@ BasicTerminalBuffer::Clear(bool resetCursor)
 	if (resetCursor)
 		fCursor.SetTo(0, 0);
 
-	if (fHistory != NULL)
-		fHistory->Clear();
-
 	fDirtyInfo.linesScrolled = 0;
 	_Invalidate(0, fHeight - 1);
-}
-
-
-void
-BasicTerminalBuffer::SynchronizeWith(const BasicTerminalBuffer* other,
-	int32 offset, int32 dirtyTop, int32 dirtyBottom)
-{
-//debug_printf("BasicTerminalBuffer::SynchronizeWith(%p, %ld, %ld - %ld)\n",
-//other, offset, dirtyTop, dirtyBottom);
-
-	// intersect the visible region with the dirty region
-	int32 first = 0;
-	int32 last = fHeight - 1;
-	dirtyTop -= offset;
-	dirtyBottom -= offset;
-
-	if (first > dirtyBottom || dirtyTop > last)
-		return;
-
-	if (first < dirtyTop)
-		first = dirtyTop;
-	if (last > dirtyBottom)
-		last = dirtyBottom;
-
-	// update the dirty lines
-//debug_printf("  updating: %ld - %ld\n", first, last);
-	for (int32 i = first; i <= last; i++) {
-		TerminalLine* destLine = _LineAt(i);
-		TerminalLine* sourceLine = other->_HistoryLineAt(i + offset, destLine);
-		if (sourceLine != NULL) {
-			if (sourceLine != destLine) {
-				destLine->length = sourceLine->length;
-				destLine->softBreak = sourceLine->softBreak;
-				if (destLine->length > 0) {
-					memcpy(destLine->cells, sourceLine->cells,
-						fWidth * sizeof(TerminalCell));
-				}
-			} else {
-				// The source line was a history line and has been copied
-				// directly into destLine.
-			}
-		} else
-			destLine->Clear(fAttributes, fWidth);
-	}
 }
 
 
@@ -693,335 +649,6 @@ BasicTerminalBuffer::_ClearLines(int32 first, int32 last)
 
 
 status_t
-BasicTerminalBuffer::_ResizeHistory(int32 width, int32 historyCapacity)
-{
-	if (width == fWidth && historyCapacity == HistoryCapacity())
-		return B_OK;
-
-	if (historyCapacity <= 0) {
-		// new history capacity is 0 -- delete the old history object
-		delete fHistory;
-		fHistory = NULL;
-
-		return B_OK;
-	}
-
-	HistoryBuffer* history = new(std::nothrow) HistoryBuffer;
-	if (history == NULL)
-		return B_NO_MEMORY;
-
-	status_t error = history->Init(width, historyCapacity);
-	if (error != B_OK) {
-		delete history;
-		return error;
-	}
-
-	// Transfer the lines from the old history to the new one.
-	if (fHistory != NULL) {
-		int32 historySize = min_c(HistorySize(), historyCapacity);
-		TerminalLine* lineBuffer = ALLOC_LINE_ON_STACK(fWidth);
-		for (int32 i = historySize - 1; i >= 0; i--) {
-			TerminalLine* line = fHistory->GetTerminalLineAt(i, lineBuffer);
-			if (line->length > width)
-				_TruncateLine(line, width);
-			history->AddLine(line);
-		}
-	}
-
-	delete fHistory;
-	fHistory = history;
-
-	return B_OK;
-}
-
-
-status_t
-BasicTerminalBuffer::_ResizeSimple(int32 width, int32 height,
-	int32 historyCapacity)
-{
-//debug_printf("BasicTerminalBuffer::_ResizeSimple(): (%ld, %ld) -> "
-//"(%ld, %ld)\n", fWidth, fHeight, width, height);
-	if (width == fWidth && height == fHeight)
-		return B_OK;
-
-	if (width != fWidth || historyCapacity != HistoryCapacity()) {
-		status_t error = _ResizeHistory(width, historyCapacity);
-		if (error != B_OK)
-			return error;
-	}
-
-	TerminalLine** lines = _AllocateLines(width, height);
-	if (lines == NULL)
-		return B_NO_MEMORY;
-		// NOTE: If width or history capacity changed, the object will be in
-		// an invalid state, since the history will already use the new values.
-
-	int32 endLine = min_c(fHeight, height);
-	int32 firstLine = 0;
-
-	if (height < fHeight) {
-		if (endLine <= fCursor.y) {
-			endLine = fCursor.y + 1;
-			firstLine = endLine - height;
-		}
-
-		// push the first lines to the history
-		if (fHistory != NULL) {
-			for (int32 i = 0; i < firstLine; i++) {
-				TerminalLine* line = _LineAt(i);
-				if (width < fWidth)
-					_TruncateLine(line, width);
-				fHistory->AddLine(line);
-			}
-		}
-	}
-
-	// copy the lines we keep
-	for (int32 i = firstLine; i < endLine; i++) {
-		TerminalLine* sourceLine = _LineAt(i);
-		TerminalLine* destLine = lines[i - firstLine];
-		if (width < fWidth)
-			_TruncateLine(sourceLine, width);
-		memcpy(destLine, sourceLine, (int32)sizeof(TerminalLine)
-			+ (sourceLine->length - 1) * (int32)sizeof(TerminalCell));
-	}
-
-	// clear the remaining lines
-	for (int32 i = endLine - firstLine; i < height; i++)
-		lines[i]->Clear(fAttributes, width);
-
-	_FreeLines(fScreen, fHeight);
-	fScreen = lines;
-
-	if (fWidth != width) {
-		status_t error = SetDefaultTabStops(width);
-		if (error != B_OK)
-			return error;
-	}
-
-	fWidth = width;
-	fHeight = height;
-
-	_ResizeRowSelection(height);
-
-	fScrollTop = 0;
-	fScrollBottom = fHeight - 1;
-
-	fScreenOffset = 0;
-
-	if (fCursor.x > width)
-		fCursor.x = width;
-	fCursor.y -= firstLine;
-	fSoftWrappedCursor = false;
-
-	return B_OK;
-}
-
-
-status_t
-BasicTerminalBuffer::_ResizeRewrap(int32 width, int32 height,
-	int32 historyCapacity)
-{
-//debug_printf("BasicTerminalBuffer::_ResizeRewrap(): (%ld, %ld, history: %ld) -> "
-//"(%ld, %ld, history: %ld)\n", fWidth, fHeight, HistoryCapacity(), width, height,
-//historyCapacity);
-
-	// The width stays the same. _ResizeSimple() does exactly what we need.
-	if (width == fWidth)
-		return _ResizeSimple(width, height, historyCapacity);
-
-	// The width changes. We have to allocate a new line array, a new history
-	// and re-wrap all lines.
-
-	TerminalLine** screen = _AllocateLines(width, height);
-	if (screen == NULL)
-		return B_NO_MEMORY;
-
-	HistoryBuffer* history = NULL;
-
-	if (historyCapacity > 0) {
-		history = new(std::nothrow) HistoryBuffer;
-		if (history == NULL) {
-			_FreeLines(screen, height);
-			return B_NO_MEMORY;
-		}
-
-		status_t error = history->Init(width, historyCapacity);
-		if (error != B_OK) {
-			_FreeLines(screen, height);
-			delete history;
-			return error;
-		}
-	}
-
-	int32 historySize = HistorySize();
-	int32 totalLines = historySize + fHeight;
-
-	// re-wrap
-	TerminalLine* lineBuffer = ALLOC_LINE_ON_STACK(fWidth);
-	TermPos cursor;
-	int32 destIndex = 0;
-	int32 sourceIndex = 0;
-	int32 sourceX = 0;
-	int32 destTotalLines = 0;
-	int32 destScreenOffset = 0;
-	int32 maxDestTotalLines = INT_MAX;
-	bool newDestLine = true;
-	bool cursorSeen = false;
-	TerminalLine* sourceLine = _HistoryLineAt(-historySize, lineBuffer);
-
-	while (sourceIndex < totalLines) {
-		TerminalLine* destLine = screen[destIndex];
-
-		if (newDestLine) {
-			// Clear a new dest line before using it. If we're about to
-			// overwrite an previously written line, we push it to the
-			// history first, though.
-			if (history != NULL && destTotalLines >= height)
-				history->AddLine(screen[destIndex]);
-			destLine->Clear(fAttributes, width);
-			destLine->length = 0;
-			newDestLine = false;
-		}
-
-		// Remove all non-character padding that isn't the second half of a full-width character.
-		int32 sourceLength = min_c(sourceLine->length, fWidth);
-		while (sourceLength > 0 && sourceLine->cells[sourceLength - 1].character == kNonCharacter
-			&& !(sourceLength > 1 && sourceLine->cells[sourceLength - 2].attributes.IsWidth())) {
-			sourceLength--;
-		}
-		sourceLine->length = sourceLength;
-
-		int32 sourceLeft = sourceLine->length - sourceX;
-		int32 destLeft = width - destLine->length;
-//debug_printf("    source: %ld, left: %ld, dest: %ld, left: %ld\n",
-//sourceIndex, sourceLeft, destIndex, destLeft);
-
-		if (sourceIndex == historySize && sourceX == 0) {
-			destScreenOffset = destTotalLines;
-			if (destLeft == 0 && sourceLeft > 0)
-				destScreenOffset++;
-			maxDestTotalLines = destScreenOffset + height;
-//debug_printf("      destScreenOffset: %ld\n", destScreenOffset);
-		}
-
-		int32 toCopy = min_c(sourceLeft, destLeft);
-		// If the last cell to copy is the first cell of a
-		// full-width char, don't copy it yet.
-		if (toCopy > 0 && sourceLine->cells[sourceX + toCopy - 1].attributes.IsWidth()) {
-//debug_printf("      -> last char is full-width -- don't copy it\n");
-			toCopy--;
-		}
-
-		// translate the cursor position
-		if (fCursor.y + historySize == sourceIndex
-			&& fCursor.x >= sourceX
-			&& (fCursor.x < sourceX + toCopy
-				|| (destLeft >= sourceLeft
-					&& sourceX + sourceLeft <= fCursor.x))) {
-			cursor.x = destLine->length + fCursor.x - sourceX;
-			cursor.y = destTotalLines;
-
-			if (cursor.x >= width) {
-				// The cursor was in free space after the official end
-				// of line.
-				cursor.x = width - 1;
-			}
-//debug_printf("      cursor: (%ld, %ld)\n", cursor.x, cursor.y);
-
-			cursorSeen = true;
-		}
-
-		if (toCopy > 0) {
-			memcpy(destLine->cells + destLine->length,
-				sourceLine->cells + sourceX, toCopy * sizeof(TerminalCell));
-			destLine->length += toCopy;
-		}
-
-		bool nextDestLine = false;
-		if (toCopy == sourceLeft) {
-			if (!sourceLine->softBreak)
-				nextDestLine = true;
-			sourceIndex++;
-			sourceX = 0;
-			sourceLine = _HistoryLineAt(sourceIndex - historySize,
-				lineBuffer);
-		} else {
-			destLine->softBreak = true;
-			nextDestLine = true;
-			sourceX += toCopy;
-		}
-
-		if (nextDestLine) {
-			destLine->length = width;
-			destIndex = (destIndex + 1) % height;
-			destTotalLines++;
-			newDestLine = true;
-			if (cursorSeen && destTotalLines >= maxDestTotalLines)
-				break;
-		}
-	}
-
-	// If the last source line had a soft break, the last dest line
-	// won't have been counted yet.
-	if (!newDestLine) {
-		destIndex = (destIndex + 1) % height;
-		destTotalLines++;
-	}
-
-//debug_printf("  total lines: %ld -> %ld\n", totalLines, destTotalLines);
-
-	if (destTotalLines - destScreenOffset > height)
-		destScreenOffset = destTotalLines - height;
-
-	cursor.y -= destScreenOffset;
-
-	// When there are less lines (starting with the screen offset) than
-	// there's room in the screen, clear the remaining screen lines.
-	for (int32 i = destTotalLines; i < destScreenOffset + height; i++) {
-		// Move the line we're going to clear to the history, if that's a
-		// line we've written earlier.
-		TerminalLine* line = screen[i % height];
-		if (history != NULL && i >= height)
-			history->AddLine(line);
-		line->Clear(fAttributes, width);
-	}
-
-	// Update the values
-	_FreeLines(fScreen, fHeight);
-	delete fHistory;
-
-	fScreen = screen;
-	fHistory = history;
-
-	if (fWidth != width) {
-		status_t error = SetDefaultTabStops(width);
-		if (error != B_OK)
-			return error;
-	}
-
-//debug_printf("  cursor: (%ld, %ld) -> (%ld, %ld)\n", fCursor.x, fCursor.y,
-//cursor.x, cursor.y);
-	fCursor.x = cursor.x;
-	fCursor.y = cursor.y;
-	fSoftWrappedCursor = false;
-//debug_printf("  screen offset: %ld -> %ld\n", fScreenOffset, destScreenOffset % height);
-	fScreenOffset = destScreenOffset % height;
-//debug_printf("  height %ld -> %ld\n", fHeight, height);
-//debug_printf("  width %ld -> %ld\n", fWidth, width);
-	fHeight = height;
-	fWidth = width;
-
-	_ResizeRowSelection(height);
-
-	fScrollTop = 0;
-	fScrollBottom = fHeight - 1;
-
-	return B_OK;
-}
-
-
-status_t
 BasicTerminalBuffer::SetDefaultTabStops(int32 width)
 {
 	if (fTabStops != NULL)
@@ -1034,142 +661,6 @@ BasicTerminalBuffer::SetDefaultTabStops(int32 width)
 	for (int32 i = 0; i < width; i++)
 		fTabStops[i] = (i % TAB_WIDTH) == 0;
 	return B_OK;
-}
-
-
-void
-BasicTerminalBuffer::_Scroll(int32 top, int32 bottom, int32 numLines)
-{
-	if (numLines == 0)
-		return;
-
-	if (numLines > 0) {
-		// scroll text up
-		if (top == 0) {
-			// The lines scrolled out of the screen range are transferred to
-			// the history.
-
-			// add the lines to the history
-			if (fHistory != NULL) {
-				int32 toHistory = min_c(numLines, bottom - top + 1);
-				for (int32 i = 0; i < toHistory; i++)
-					fHistory->AddLine(_LineAt(i));
-
-				if (toHistory < numLines)
-					fHistory->AddEmptyLines(numLines - toHistory);
-			}
-
-			if (numLines >= bottom - top + 1) {
-				// all lines are scrolled out of range -- just clear them
-				_ClearLines(top, bottom);
-			} else if (bottom == fHeight - 1) {
-				// full screen scroll -- update the screen offset and clear new
-				// lines
-				fScreenOffset = (fScreenOffset + numLines) % fHeight;
-				for (int32 i = bottom - numLines + 1; i <= bottom; i++)
-					_LineAt(i)->Clear(fAttributes, fWidth);
-			} else {
-				// Partial screen scroll. We move the screen offset anyway, but
-				// have to move the unscrolled lines to their new location.
-				// TODO: It may be more efficient to actually move the scrolled
-				// lines only (might depend on the number of scrolled/unscrolled
-				// lines).
-				for (int32 i = fHeight - 1; i > bottom; i--) {
-					std::swap(fScreen[_LineIndex(i)],
-						fScreen[_LineIndex(i + numLines)]);
-				}
-
-				// update the screen offset and clear the new lines
-				fScreenOffset = (fScreenOffset + numLines) % fHeight;
-				for (int32 i = bottom - numLines + 1; i <= bottom; i++)
-					_LineAt(i)->Clear(fAttributes, fWidth);
-			}
-
-			// scroll/extend dirty range
-
-			if (fDirtyInfo.dirtyTop != INT_MAX) {
-				// If the top or bottom of the dirty region are above the
-				// bottom of the scroll region, we have to scroll them up.
-				if (fDirtyInfo.dirtyTop <= bottom) {
-					fDirtyInfo.dirtyTop -= numLines;
-					if (fDirtyInfo.dirtyBottom <= bottom)
-						fDirtyInfo.dirtyBottom -= numLines;
-				}
-
-				// numLines above the bottom become dirty
-				_Invalidate(bottom - numLines + 1, bottom);
-			}
-
-			fDirtyInfo.linesScrolled += numLines;
-
-			// invalidate new empty lines
-			_Invalidate(bottom + 1 - numLines, bottom);
-
-			// In case only part of the screen was scrolled, we invalidate also
-			// the lines below the scroll region. Those remain unchanged, but
-			// we can't convey that they have not been scrolled via
-			// TerminalBufferDirtyInfo. So we need to force the view to sync
-			// them again.
-			if (bottom < fHeight - 1)
-				_Invalidate(bottom + 1, fHeight - 1);
-		} else if (numLines >= bottom - top + 1) {
-			// all lines are completely scrolled out of range -- just clear
-			// them
-			_ClearLines(top, bottom);
-		} else {
-			// partial scroll -- clear the lines scrolled out of range and move
-			// the other ones
-			for (int32 i = top + numLines; i <= bottom; i++) {
-				int32 lineToDrop = _LineIndex(i - numLines);
-				int32 lineToKeep = _LineIndex(i);
-				fScreen[lineToDrop]->Clear(fAttributes, fWidth);
-				std::swap(fScreen[lineToDrop], fScreen[lineToKeep]);
-			}
-			// clear any lines between the two swapped ranges above
-			for (int32 i = bottom - numLines + 1; i < top + numLines; i++)
-				_LineAt(i)->Clear(fAttributes, fWidth);
-
-			_Invalidate(top, bottom);
-		}
-	} else {
-		// scroll text down
-		numLines = -numLines;
-
-		if (numLines >= bottom - top + 1) {
-			// all lines are completely scrolled out of range -- just clear
-			// them
-			_ClearLines(top, bottom);
-		} else {
-			// partial scroll -- clear the lines scrolled out of range and move
-			// the other ones
-// TODO: When scrolling the whole screen, we could just update fScreenOffset and
-// clear the respective lines.
-			for (int32 i = bottom - numLines; i >= top; i--) {
-				int32 lineToKeep = _LineIndex(i);
-				int32 lineToDrop = _LineIndex(i + numLines);
-				fScreen[lineToDrop]->Clear(fAttributes, fWidth);
-				std::swap(fScreen[lineToDrop], fScreen[lineToKeep]);
-			}
-			// clear any lines between the two swapped ranges above
-			for (int32 i = bottom - numLines + 1; i < top + numLines; i++)
-				_LineAt(i)->Clear(fAttributes, fWidth);
-
-			_Invalidate(top, bottom);
-		}
-	}
-}
-
-
-/*static*/ void
-BasicTerminalBuffer::_TruncateLine(TerminalLine* line, int32 length)
-{
-	if (line->length <= length)
-		return;
-
-	if (length > 0 && line->cells[length - 1].attributes.IsWidth())
-		length--;
-
-	line->length = length;
 }
 
 
@@ -1316,22 +807,11 @@ BasicTerminalBuffer::MakeLinesSnapshots(time_t timeStamp, const char* fileName)
 	str << fileName;
 	FILE* fileOut = fopen(str.String(), "w");
 
-	bool dumpHistory = false;
-	do {
-		if (dumpHistory && fHistory == NULL) {
-			fprintf(fileOut, "> History is empty <\n");
-			break;
-		}
+	{
+		fprintf(fileOut, "> Terminal lines dump begin <\n");
 
-		int countLines = dumpHistory ? fHistory->Size() : fHeight;
-		fprintf(fileOut, "> %s lines dump begin <\n",
-					dumpHistory ? "History" : "Terminal");
-
-		TerminalLine* lineBuffer = ALLOC_LINE_ON_STACK(fWidth);
-		for (int i = 0; i < countLines; i++) {
-			TerminalLine* line = dumpHistory
-				? fHistory->GetTerminalLineAt(i, lineBuffer)
-					: fScreen[_LineIndex(i)];
+		for (int i = 0; i < fHeight; i++) {
+			TerminalLine* line = fScreen[_LineIndex(i)];
 
 			if (line == NULL) {
 				fprintf(fileOut, "line: %d is NULL!!!\n", i);
@@ -1356,11 +836,8 @@ BasicTerminalBuffer::MakeLinesSnapshots(time_t timeStamp, const char* fileName)
 			fprintf(fileOut, "\n");
 		}
 
-		fprintf(fileOut, "> %s lines dump finished <\n",
-					dumpHistory ? "History" : "Terminal");
-
-		dumpHistory = !dumpHistory;
-	} while (dumpHistory);
+		fprintf(fileOut, "> Terminal lines dump finished <\n");
+	}
 
 	fclose(fileOut);
 }
@@ -1479,51 +956,6 @@ BasicTerminalBuffer::BridgeSetImages(const TerminalImagePlacement* placements,
 
 	memcpy(fImages, placements, sizeof(TerminalImagePlacement) * count);
 	fImageCount = count;
-}
-
-
-void
-BasicTerminalBuffer::BridgeAddHistoryLine(const TerminalCell* cells,
-	int32 length, bool softBreak)
-{
-	if (fHistory == NULL)
-		return;
-
-	if (length < 0)
-		length = 0;
-	if (length > fWidth)
-		length = fWidth;
-
-	TerminalLine* line = ALLOC_LINE_ON_STACK(fWidth);
-	line->length = (uint16)length;
-	line->softBreak = softBreak;
-
-	for (int32 i = 0; i < length; i++)
-		line->cells[i] = cells[i];
-
-	fHistory->AddLine(line);
-}
-
-
-void
-BasicTerminalBuffer::BridgeDropHistoryLines(int32 count)
-{
-	if (fHistory != NULL)
-		fHistory->DropLines(count);
-}
-
-
-int32
-BasicTerminalBuffer::BridgeHistorySize() const
-{
-	return fHistory != NULL ? fHistory->Size() : 0;
-}
-
-
-int32
-BasicTerminalBuffer::BridgeHistoryCapacity() const
-{
-	return fHistory != NULL ? fHistory->Capacity() : 0;
 }
 
 

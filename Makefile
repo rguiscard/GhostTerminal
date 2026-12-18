@@ -43,7 +43,6 @@ SRCS = \
 	FindWindow.cpp \
 	GhosttyVT.cpp \
 	Globals.cpp \
-	HistoryBuffer.cpp \
 	HyperLink.cpp \
 	InlineInput.cpp \
 	PatternEvaluator.cpp \

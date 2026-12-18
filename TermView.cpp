@@ -97,7 +97,6 @@ static property_info sPropList[] = {
 static const uint32 kUpdateSigWinch = 'Rwin';
 static const uint32 kBlinkCursor = 'BlCr';
 
-static const bigtime_t kSyncUpdateGranularity = 100000;	// 0.1 s
 
 static const int32 kCursorBlinkIntervals = 3;
 static const int32 kCursorVisibleIntervals = 2;
@@ -290,10 +289,6 @@ TermView::_InitObject(const ShellParameters& shellParameters)
 	fScrollTotal = 0;
 	fScrollTop = 0;
 	fScrollLen = 0;
-	fLastSyncTime = 0;
-	fScrolledSinceLastSync = 0;
-	fSyncRunner = NULL;
-	fConsiderClockedSync = false;
 	fSelection.SetHighlighter(this);
 	fSelection.SetRange(TermPos(0, 0), TermPos(0, 0));
 	fKeymap = NULL;
@@ -366,7 +361,6 @@ TermView::~TermView()
 	delete fSelectState;
 	delete fHyperLinkState;
 	delete fHyperLinkMenuState;
-	delete fSyncRunner;
 	delete fAutoScrollRunner;
 	delete fCharClassifier;
 	_ClearImageCache();
@@ -2702,71 +2696,6 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 	int32 visibleDirtyBottom)
 {
 	TerminalBufferDirtyInfo& info = fTextBuffer->DirtyInfo();
-	int32 linesScrolled = info.linesScrolled;
-
-//debug_printf("TermView::_SynchronizeWithTextBuffer(): dirty: %ld - %ld, "
-//"scrolled: %ld, visible dirty: %ld - %ld\n", info.dirtyTop, info.dirtyBottom,
-//info.linesScrolled, visibleDirtyTop, visibleDirtyBottom);
-
-	bigtime_t now = system_time();
-	bigtime_t timeElapsed = now - fLastSyncTime;
-	if (timeElapsed > 2 * kSyncUpdateGranularity) {
-		// last sync was ages ago
-		fLastSyncTime = now;
-		fScrolledSinceLastSync = linesScrolled;
-	}
-
-	if (fSyncRunner == NULL) {
-		// We consider clocked syncing when more than a full screen height has
-		// been scrolled in less than a sync update period. Once we're
-		// actively considering it, the same condition will convince us to
-		// actually do it.
-		if (fScrolledSinceLastSync + linesScrolled <= fRows) {
-			// Condition doesn't hold yet. Reset if time is up, or otherwise
-			// keep counting.
-			if (timeElapsed > kSyncUpdateGranularity) {
-				fConsiderClockedSync = false;
-				fLastSyncTime = now;
-				fScrolledSinceLastSync = linesScrolled;
-			} else
-				fScrolledSinceLastSync += linesScrolled;
-		} else if (fConsiderClockedSync) {
-			// We are convinced -- create the sync runner.
-			fLastSyncTime = now;
-			fScrolledSinceLastSync = 0;
-
-			BMessage message(MSG_TERMINAL_BUFFER_CHANGED);
-			fSyncRunner = new(std::nothrow) BMessageRunner(BMessenger(this),
-				&message, kSyncUpdateGranularity);
-			if (fSyncRunner != NULL && fSyncRunner->InitCheck() == B_OK)
-				return;
-
-			delete fSyncRunner;
-			fSyncRunner = NULL;
-		} else {
-			// Looks interesting so far. Reset the counts and consider clocked
-			// syncing.
-			fConsiderClockedSync = true;
-			fLastSyncTime = now;
-			fScrolledSinceLastSync = 0;
-		}
-	} else if (timeElapsed < kSyncUpdateGranularity) {
-		// sync time not passed yet -- keep counting
-		fScrolledSinceLastSync += linesScrolled;
-		return;
-	}
-
-	if (fScrolledSinceLastSync + linesScrolled <= fRows) {
-		// time's up, but not enough happened
-		delete fSyncRunner;
-		fSyncRunner = NULL;
-		fLastSyncTime = now;
-		fScrolledSinceLastSync = linesScrolled;
-	} else {
-		// Things are still rolling, but the sync time's up.
-		fLastSyncTime = now;
-		fScrolledSinceLastSync = 0;
-	}
 
 	fVisibleTextBufferChanged = true;
 
@@ -2786,83 +2715,6 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 		return;
 	}
 
-	BRect bounds = Bounds();
-	int32 firstVisible = _LineAt(0);
-	int32 lastVisible = _LineAt(bounds.bottom);
-	int32 historySize = fTextBuffer->HistorySize();
-
-	bool doScroll = false;
-	if (linesScrolled > 0) {
-		_UpdateScrollBarRange();
-
-		visibleDirtyTop -= linesScrolled;
-		visibleDirtyBottom -= linesScrolled;
-
-		if (firstVisible < 0) {
-			firstVisible -= linesScrolled;
-			lastVisible -= linesScrolled;
-
-			float scrollOffset;
-			if (firstVisible < -historySize) {
-				firstVisible = -historySize;
-				doScroll = true;
-				scrollOffset = -historySize * fFontHeight;
-				// We need to invalidate the lower linesScrolled lines of the
-				// visible text buffer, since those will be scrolled up and
-				// need to be replaced. We just use visibleDirty{Top,Bottom}
-				// for that purpose. Unless invoked from ScrollTo() (i.e.
-				// user-initiated scrolling) those are unused. In the unlikely
-				// case that the user is scrolling at the same time we may
-				// invalidate too many lines, since we have to extend the given
-				// region.
-				// Note that in the firstVisible == 0 case the new lines are
-				// already in the dirty region, so they will be updated anyway.
-				if (visibleDirtyTop <= visibleDirtyBottom) {
-					if (lastVisible < visibleDirtyTop)
-						visibleDirtyTop = lastVisible;
-					if (visibleDirtyBottom < lastVisible + linesScrolled)
-						visibleDirtyBottom = lastVisible + linesScrolled;
-				} else {
-					visibleDirtyTop = lastVisible + 1;
-					visibleDirtyBottom = lastVisible + linesScrolled;
-				}
-			} else
-				scrollOffset = fScrollOffset - linesScrolled * fFontHeight;
-
-			_ScrollTo(scrollOffset, false);
-		} else
-			doScroll = true;
-
-		if (doScroll && lastVisible >= firstVisible
-			&& !(info.IsDirtyRegionValid() && firstVisible >= info.dirtyTop
-				&& lastVisible <= info.dirtyBottom)) {
-			// scroll manually
-			float scrollBy = linesScrolled * fFontHeight;
-			BRect destRect(Frame().OffsetToCopy(B_ORIGIN));
-			BRect sourceRect(destRect.OffsetByCopy(0, scrollBy));
-
-			// invalidate the current cursor position before scrolling
-			_InvalidateTextRect(fCursor.x, fCursor.y, fCursor.x, fCursor.y);
-
-//debug_printf("CopyBits(((%f, %f) - (%f, %f)) -> (%f, %f) - (%f, %f))\n",
-//sourceRect.left, sourceRect.top, sourceRect.right, sourceRect.bottom,
-//destRect.left, destRect.top, destRect.right, destRect.bottom);
-			CopyBits(sourceRect, destRect);
-		}
-
-		// move highlights (the selection is tracked by libghostty in
-		// absolute screen coordinates and is synced below)
-		for (int32 i = 0; Highlight* highlight = fHighlights.ItemAt(i); i++) {
-			if (highlight == &fSelection || highlight->IsEmpty())
-				continue;
-
-			highlight->ScrollRange(linesScrolled);
-
-			if (highlight->Start().y < -historySize)
-				_ClearHighlight(highlight);
-		}
-	}
-
 	// invalidate dirty region
 	if (info.IsDirtyRegionValid()) {
 		_InvalidateTextRect(0, info.dirtyTop, fTextBuffer->Width() - 1,
@@ -2874,10 +2726,8 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 
 	// invalidate cursor, if it changed
 	TermPos cursor = fTextBuffer->Cursor();
-	if (fCursor != cursor || linesScrolled != 0) {
-		// Before we scrolled we did already invalidate the old cursor.
-		if (!doScroll)
-			_InvalidateTextRect(fCursor.x, fCursor.y, fCursor.x, fCursor.y);
+	if (fCursor != cursor) {
+		_InvalidateTextRect(fCursor.x, fCursor.y, fCursor.x, fCursor.y);
 		fCursor = cursor;
 		_InvalidateTextRect(fCursor.x, fCursor.y, fCursor.x, fCursor.y);
 		_ActivateCursor(false);

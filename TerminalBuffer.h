@@ -52,8 +52,6 @@ public:
 			void				NotifyBufferChanged();
 
 	virtual	status_t			ResizeTo(int32 width, int32 height);
-	virtual	status_t			ResizeTo(int32 width, int32 height,
-									int32 historyCapacity);
 
 			bool				IsMode(uint32 mode) const;
 			void				SetMode(uint32 mode);

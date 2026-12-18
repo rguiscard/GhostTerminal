@@ -13,8 +13,8 @@
 #include <limits.h>
 #include <stack>
 
-#include "HistoryBuffer.h"
 #include "TermPos.h"
+#include "TerminalLine.h"
 #include "UTF8Char.h"
 
 
@@ -88,12 +88,11 @@ public:
 	virtual						~BasicTerminalBuffer();
 
 			status_t			Init(int32 width, int32 height,
-									int32 historyCapacity);
+									int32 scrollbackLines);
 
 			int32				Width() const		{ return fWidth; }
 			int32				Height() const		{ return fHeight; }
-	inline	int32				HistorySize() const;
-	inline	int32				HistoryCapacity() const;
+	inline	int32				ScrollbackLines() const;
 
 			bool				IsAlternateScreenActive() const
 									{ return fAlternateScreenActive; }
@@ -105,15 +104,7 @@ public:
 			int32				ImageCount() const	{ return fImageCount; }
 
 	virtual	status_t			ResizeTo(int32 width, int32 height);
-	virtual	status_t			ResizeTo(int32 width, int32 height,
-									int32 historyCapacity);
-			status_t			SetHistoryCapacity(int32 historyCapacity);
 			void				Clear(bool resetCursor);
-
-			void				SynchronizeWith(
-									const BasicTerminalBuffer* other,
-									int32 offset, int32 dirtyTop,
-									int32 dirtyBottom);
 
 			bool				IsFullWidthChar(int32 row, int32 column) const;
 			int					GetChar(int32 row, int32 column,
@@ -158,9 +149,6 @@ public:
 			// get and set cursor position
 	inline	TermPos				Cursor() const			{ return fCursor; }
 
-			// scroll region
-	inline	void				ScrollBy(int32 numLines);
-
 			// modes
 			void				SetScreenReverseVideoMode(bool enabled);
 			bool				IsScreenReverseVideoMode();
@@ -188,12 +176,6 @@ public:
 			void				BridgeSetImages(
 									const TerminalImagePlacement* placements,
 									int32 count);
-			void				BridgeAddHistoryLine(const TerminalCell* cells,
-									int32 length, bool softBreak);
-			void				BridgeDropHistoryLines(int32 count);
-			int32				BridgeHistorySize() const;
-			int32				BridgeHistoryCapacity() const;
-
 protected:
 	virtual	void				NotifyListener();
 
@@ -209,16 +191,7 @@ protected:
 	static	void				_FreeLines(TerminalLine** lines, int32 count);
 			void				_ClearLines(int32 first, int32 last);
 
-			status_t			_ResizeHistory(int32 width,
-									int32 historyCapacity);
 			void				_ResizeRowSelection(int32 height);
-			status_t			_ResizeSimple(int32 width, int32 height,
-									int32 historyCapacity);
-			status_t			_ResizeRewrap(int32 width, int32 height,
-									int32 historyCapacity);
-			void				_Scroll(int32 top, int32 bottom,
-									int32 numLines);
-	static	void				_TruncateLine(TerminalLine* line, int32 length);
 			TerminalLine*		_GetPartialLineString(BString& string,
 									int32 row, int32 startColumn,
 									int32 endColumn) const;
@@ -242,7 +215,7 @@ protected:
 			// line buffers for the history (ring buffer)
 			TerminalLine**		fScreen;
 			int32				fScreenOffset;	// index of screen line 0
-			HistoryBuffer*		fHistory;
+			int32				fScrollbackLines;
 
 			Attributes			fAttributes;
 
@@ -271,16 +244,9 @@ protected:
 
 
 int32
-BasicTerminalBuffer::HistorySize() const
+BasicTerminalBuffer::ScrollbackLines() const
 {
-	return fHistory != NULL ? fHistory->Size() : 0;
-}
-
-
-int32
-BasicTerminalBuffer::HistoryCapacity() const
-{
-	return fHistory != NULL ? fHistory->Capacity() : 0;
+	return fScrollbackLines;
 }
 
 
@@ -295,13 +261,6 @@ void
 BasicTerminalBuffer::SetAttributes(const Attributes& attributes)
 {
 	fAttributes = attributes;
-}
-
-
-void
-BasicTerminalBuffer::ScrollBy(int32 numLines)
-{
-	_Scroll(fScrollTop, fScrollBottom, numLines);
 }
 
 #endif	// BASIC_TERMINAL_BUFFER_H

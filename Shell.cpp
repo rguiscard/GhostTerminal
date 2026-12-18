@@ -281,7 +281,7 @@ Shell::AttachBuffer(TerminalBuffer *buffer)
 		return B_NO_MEMORY;
 
 	status_t status = fGhostty->Init(buffer->Width(), buffer->Height(),
-		buffer->HistoryCapacity(), this, buffer);
+		buffer->ScrollbackLines(), this, buffer);
 	if (status != B_OK) {
 		delete fGhostty;
 		fGhostty = NULL;
