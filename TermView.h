@@ -193,6 +193,7 @@ private:
 			// point and text offset conversion
 			int32				_LineAt(float y) const;
 	inline	float				_LineOffset(int32 index) const;
+			int32				_ScreenRow(int32 viewportRow) const;
 			TermPos				_ConvertToTerminal(const BPoint& point) const;
 	inline	BPoint				_ConvertFromTerminal(const TermPos& pos) const;
 
@@ -238,6 +239,7 @@ private:
 
 			void				_DoPrint(BRect updateRect);
 			void				_UpdateScrollBarRange();
+			void				_ResetScrollBarCache();
 			void				_PushColorsToGhostty();
 			void				_SecondaryMouseButtonDropped(BMessage* message);
 			void				_DoSecondaryMouseDropAction(BMessage* message);
@@ -345,6 +347,10 @@ private:
 
 			// Scroll Region
 			float				fScrollOffset;
+			// Last scrollbar state seen by _UpdateScrollBarRange().
+			uint64				fScrollTotal;
+			uint64				fScrollTop;
+			uint64				fScrollLen;
 			int32				fScrBufSize;
 				// TODO: That's the history capacity -- only needed
 				// until the text buffer is created.

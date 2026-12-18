@@ -68,7 +68,6 @@ GhosttyVT::GhosttyVT()
 	fLocker("GhosttyVT"),
 	fShell(NULL),
 	fBuffer(NULL),
-	fSyncedHistoryRows(0),
 	fLastPlacementsGeneration(0),
 	fCursorStyle(BLOCK_CURSOR)
 {
@@ -210,7 +209,6 @@ GhosttyVT::Free()
 		fTerminal = NULL;
 	}
 
-	fSyncedHistoryRows = 0;
 	fLastPlacementsGeneration = 0;
 }
 
@@ -660,23 +658,20 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 	if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE) {
 		// The cursor can move (e.g. arrow keys) without any row becoming
 		// dirty. Read it anyway and invalidate the affected rows.
-		uint16_t cursorX = 0;
-		uint16_t cursorY = 0;
-		GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(
-			GhosttyRenderStateCursor);
-		if (ghostty_render_state_get(fRenderState,
-				GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor) == GHOSTTY_SUCCESS
-			&& cursor.viewport_has_value) {
-			cursorX = cursor.viewport_x;
-			cursorY = cursor.viewport_y;
-		}
+		TermPos cursor = _ReadCursorPos();
 
 		TermPos oldCursor = buffer->Cursor();
-		if (oldCursor.x != cursorX || oldCursor.y != cursorY) {
-			buffer->BridgeSetCursor(cursorX, cursorY);
-			int32 top = std::min((int32)oldCursor.y, (int32)cursorY);
-			int32 bottom = std::max((int32)oldCursor.y, (int32)cursorY);
-			buffer->BridgeMarkDirty(top, bottom, false);
+		if (oldCursor != cursor) {
+			buffer->BridgeSetCursor(cursor.x, cursor.y);
+			if (oldCursor.y >= 0 || cursor.y >= 0) {
+				int32 top = oldCursor.y < 0 ? cursor.y
+					: (cursor.y < 0 ? oldCursor.y
+						: std::min(oldCursor.y, cursor.y));
+				int32 bottom = oldCursor.y < 0 ? cursor.y
+					: (cursor.y < 0 ? oldCursor.y
+						: std::max(oldCursor.y, cursor.y));
+				buffer->BridgeMarkDirty(top, bottom, false);
+			}
 		}
 		ghostty_render_state_clean(fRenderState);
 		return;
@@ -764,16 +759,16 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 	delete[] cells;
 
 	// Cursor
-	uint16_t cursorX = 0;
-	uint16_t cursorY = 0;
 	GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(
 		GhosttyRenderStateCursor);
 	if (ghostty_render_state_get(fRenderState,
-			GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor) == GHOSTTY_SUCCESS
-		&& cursor.viewport_has_value) {
-		cursorX = cursor.viewport_x;
-		cursorY = cursor.viewport_y;
+			GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor) != GHOSTTY_SUCCESS) {
+		cursor.visual_style = GHOSTTY_CURSOR_STYLE_BLOCK;
+		cursor.viewport_has_value = false;
 	}
+	TermPos cursorPos = cursor.viewport_has_value
+		? TermPos((int32)cursor.viewport_x, (int32)cursor.viewport_y)
+		: TermPos(-1, -1);
 
 	switch (cursor.visual_style) {
 		case GHOSTTY_CURSOR_STYLE_UNDERLINE:
@@ -789,9 +784,7 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 			break;
 	}
 	TermPos oldCursor = buffer->Cursor();
-	buffer->BridgeSetCursor(cursorX, cursorY);
-
-	_SyncHistory(buffer);
+	buffer->BridgeSetCursor(cursorPos.x, cursorPos.y);
 
 	// Collect image placements for this frame. The render state is clean
 	// only after we read them, so do it before ghostty_render_state_clean.
@@ -804,15 +797,20 @@ GhosttyVT::Update(TerminalBuffer* buffer)
 	buffer->BridgeSetImages(placements, placementCount);
 
 	// The cursor may have moved to a row that wasn't dirty; include the old
-	// and new cursor rows so it is redrawn there.
-	if (oldCursor.y < dirtyTop)
-		dirtyTop = oldCursor.y;
-	if (oldCursor.y > dirtyBottom)
-		dirtyBottom = oldCursor.y;
-	if ((int32)cursorY < dirtyTop)
-		dirtyTop = (int32)cursorY;
-	if ((int32)cursorY > dirtyBottom)
-		dirtyBottom = (int32)cursorY;
+	// and new cursor rows so it is redrawn there. A hidden cursor (-1) has
+	// no row to redraw.
+	if (oldCursor.y >= 0) {
+		if (oldCursor.y < dirtyTop)
+			dirtyTop = oldCursor.y;
+		if (oldCursor.y > dirtyBottom)
+			dirtyBottom = oldCursor.y;
+	}
+	if (cursorPos.y >= 0) {
+		if (cursorPos.y < dirtyTop)
+			dirtyTop = cursorPos.y;
+		if (cursorPos.y > dirtyBottom)
+			dirtyBottom = cursorPos.y;
+	}
 
 	// Mark dirty lines for TermView to redraw.
 	if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL) {
@@ -902,136 +900,6 @@ GhosttyVT::_ConvertStyle(const GhosttyStyle& style,
 }
 
 
-void
-GhosttyVT::_SyncHistory(TerminalBuffer* buffer)
-{
-	if (fTerminal == NULL || buffer == NULL)
-		return;
-
-	int32 ghosttyHistory = ScrollbackRows();
-	int32 capacity = buffer->BridgeHistoryCapacity();
-
-	// The buffer can hold at most `capacity` history lines, so compare
-	// against what it is expected to hold for the rows we have mirrored.
-	int32 expectedInBuffer = min_c(fSyncedHistoryRows, capacity);
-	if (buffer->BridgeHistorySize() != expectedInBuffer) {
-		// The buffer's history doesn't match what we mirrored (e.g. it was
-		// cleared or trimmed) -- rebuild from scratch.
-		buffer->BridgeDropHistoryLines(buffer->BridgeHistorySize());
-		fSyncedHistoryRows = 0;
-	}
-
-	if (ghosttyHistory < fSyncedHistoryRows) {
-		// History was trimmed by Ghostty; drop everything and re-sync.
-		buffer->BridgeDropHistoryLines(buffer->BridgeHistorySize());
-		fSyncedHistoryRows = 0;
-	}
-
-	if (ghosttyHistory <= fSyncedHistoryRows) {
-		fSyncedHistoryRows = ghosttyHistory;
-		return;
-	}
-
-	// Ghostty history is indexed from the oldest (y = 0) to the newest
-	// (y = ghosttyHistory - 1). AddLine() pushes the most recent line to
-	// history index 0, so feed the new lines oldest-first.
-	Lock();
-	int32 cols = Columns();
-	TerminalCell* cells = new(std::nothrow) TerminalCell[cols];
-	if (cells == NULL) {
-		Unlock();
-		return;
-	}
-
-	for (int32 y = fSyncedHistoryRows; y < ghosttyHistory; y++) {
-		int32 length = 0;
-		if (_ReadHistoryRow(y, cells, length))
-			buffer->BridgeAddHistoryLine(cells, length, false);
-	}
-	Unlock();
-
-	delete[] cells;
-
-	fSyncedHistoryRows = ghosttyHistory;
-}
-
-
-bool
-GhosttyVT::_ReadHistoryRow(int32 historyY, TerminalCell* cells, int32& length)
-{
-	if (fTerminal == NULL || cells == NULL)
-		return false;
-
-	int32 cols = Columns();
-	length = 0;
-
-	for (int32 x = 0; x < cols; x++) {
-		GhosttyPoint point;
-		point.tag = GHOSTTY_POINT_TAG_HISTORY;
-		point.value.coordinate.x = (uint16_t)x;
-		point.value.coordinate.y = (uint32_t)historyY;
-
-		GhosttyGridRef ref = { NULL, 0, 0 };
-		if (ghostty_terminal_grid_ref(fTerminal, point, &ref)
-				!= GHOSTTY_SUCCESS) {
-			break;
-		}
-
-		GhosttyStyle style;
-		memset(&style, 0, sizeof(style));
-		if (ghostty_grid_ref_style(&ref, &style) != GHOSTTY_SUCCESS)
-			memset(&style, 0, sizeof(style));
-
-		GhosttyCell rawCell = 0;
-		ghostty_grid_ref_cell(&ref, &rawCell);
-		GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
-		ghostty_cell_get(rawCell, GHOSTTY_CELL_DATA_WIDE, &wide);
-
-		uint32_t codepoints[8];
-		size_t written = 0;
-		ghostty_grid_ref_graphemes(&ref, codepoints, 8, &written);
-
-		TerminalCell& cell = cells[x];
-		cell.character = kNonCharacter;
-		cell.attributes = Attributes();
-		_ConvertStyle(style, cell.attributes);
-
-		if (written > 0 && codepoints[0] != 0) {
-			char utf8[4];
-			int32 bytes = 0;
-			uint32 cp = codepoints[0];
-			if (cp < 0x80) {
-				utf8[0] = (char)cp;
-				bytes = 1;
-			} else if (cp < 0x800) {
-				utf8[0] = (char)(0xC0 | (cp >> 6));
-				utf8[1] = (char)(0x80 | (cp & 0x3F));
-				bytes = 2;
-			} else if (cp < 0x10000) {
-				utf8[0] = (char)(0xE0 | (cp >> 12));
-				utf8[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-				utf8[2] = (char)(0x80 | (cp & 0x3F));
-				bytes = 3;
-			} else {
-				utf8[0] = (char)(0xF0 | (cp >> 18));
-				utf8[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
-				utf8[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
-				utf8[3] = (char)(0x80 | (cp & 0x3F));
-				bytes = 4;
-			}
-			cell.character = UTF8Char(utf8, bytes);
-		}
-
-		if (wide == GHOSTTY_CELL_WIDE_WIDE)
-			cell.attributes.state |= A_WIDTH;
-
-		length = x + 1;
-	}
-
-	return length > 0;
-}
-
-
 // OSC 8 hyperlinks
 
 bool
@@ -1042,9 +910,7 @@ GhosttyVT::HyperlinkAt(int32 row, int32 column, BString& uri)
 		return false;
 
 	Lock();
-	int32 scrollback = ScrollbackRows();
-	int32 screenY = scrollback + row;
-	bool result = screenY >= 0 && _ReadHyperlinkUri(screenY, column, uri);
+	bool result = row >= 0 && _ReadHyperlinkUri(row, column, uri);
 	Unlock();
 
 	return result;
@@ -1063,10 +929,8 @@ GhosttyVT::HyperlinkSpan(int32 row, int32 column, BString& uri, int32& startX,
 		return false;
 
 	Lock();
-	int32 scrollback = ScrollbackRows();
-	int32 screenY = scrollback + row;
 	int32 columns = Columns();
-	if (screenY < 0 || !_ReadHyperlinkUri(screenY, column, uri)) {
+	if (row < 0 || !_ReadHyperlinkUri(row, column, uri)) {
 		Unlock();
 		return false;
 	}
@@ -1075,7 +939,7 @@ GhosttyVT::HyperlinkSpan(int32 row, int32 column, BString& uri, int32& startX,
 	int32 left = column;
 	while (left > 0) {
 		BString candidate;
-		if (!_ReadHyperlinkUri(screenY, left - 1, candidate)
+		if (!_ReadHyperlinkUri(row, left - 1, candidate)
 			|| candidate != uri) {
 			break;
 		}
@@ -1086,7 +950,7 @@ GhosttyVT::HyperlinkSpan(int32 row, int32 column, BString& uri, int32& startX,
 	int32 right = column;
 	while (right + 1 < columns) {
 		BString candidate;
-		if (!_ReadHyperlinkUri(screenY, right + 1, candidate)
+		if (!_ReadHyperlinkUri(row, right + 1, candidate)
 			|| candidate != uri) {
 			break;
 		}
@@ -1259,21 +1123,15 @@ GhosttyVT::EncodePaste(char* data, size_t len, bool bracketed,
 
 
 bool
-GhosttyVT::_BufferPosToGridRef(int32 x, int32 y, GhosttyGridRef& ref) const
+GhosttyVT::_ScreenPosToGridRef(int32 x, int32 y, GhosttyGridRef& ref) const
 {
-	if (fTerminal == NULL || x < 0)
-		return false;
-
-	// Buffer rows are relative to the top of the screen; the libghostty
-	// "screen" coordinate space starts at the oldest history row.
-	int32 screenY = y + ScrollbackRows();
-	if (screenY < 0)
+	if (fTerminal == NULL || x < 0 || y < 0)
 		return false;
 
 	GhosttyPoint point;
 	point.tag = GHOSTTY_POINT_TAG_SCREEN;
 	point.value.coordinate.x = (uint16_t)x;
-	point.value.coordinate.y = (uint32_t)screenY;
+	point.value.coordinate.y = (uint32_t)y;
 
 	ref = GhosttyGridRef{ NULL, 0, 0 };
 	return ghostty_terminal_grid_ref(fTerminal, point, &ref)
@@ -1282,7 +1140,7 @@ GhosttyVT::_BufferPosToGridRef(int32 x, int32 y, GhosttyGridRef& ref) const
 
 
 bool
-GhosttyVT::_GridRefToBufferPos(const GhosttyGridRef& ref, TermPos& pos) const
+GhosttyVT::_GridRefToScreenPos(const GhosttyGridRef& ref, TermPos& pos) const
 {
 	if (fTerminal == NULL)
 		return false;
@@ -1293,8 +1151,7 @@ GhosttyVT::_GridRefToBufferPos(const GhosttyGridRef& ref, TermPos& pos) const
 		return false;
 	}
 
-	pos.SetTo((int32)coordinate.x,
-		(int32)coordinate.y - ScrollbackRows());
+	pos.SetTo((int32)coordinate.x, (int32)coordinate.y);
 	return true;
 }
 
@@ -1304,8 +1161,8 @@ GhosttyVT::_SelectionToRange(const GhosttySelection& sel, TermPos& start,
 	TermPos& end) const
 {
 	TermPos first, last;
-	if (!_GridRefToBufferPos(sel.start, first)
-		|| !_GridRefToBufferPos(sel.end, last)) {
+	if (!_GridRefToScreenPos(sel.start, first)
+		|| !_GridRefToScreenPos(sel.end, last)) {
 		return false;
 	}
 
@@ -1330,7 +1187,7 @@ GhosttyVT::SelectWordAt(int32 x, int32 y, TermPos& start, TermPos& end)
 
 	bool result = false;
 	GhosttyGridRef ref;
-	if (_BufferPosToGridRef(x, y, ref)) {
+	if (_ScreenPosToGridRef(x, y, ref)) {
 		GhosttyTerminalSelectWordOptions options =
 			GHOSTTY_INIT_SIZED(GhosttyTerminalSelectWordOptions);
 		options.ref = ref;
@@ -1358,7 +1215,7 @@ GhosttyVT::SelectLineAt(int32 x, int32 y, TermPos& start, TermPos& end)
 
 	bool result = false;
 	GhosttyGridRef ref;
-	if (_BufferPosToGridRef(x, y, ref)) {
+	if (_ScreenPosToGridRef(x, y, ref)) {
 		GhosttyTerminalSelectLineOptions options =
 			GHOSTTY_INIT_SIZED(GhosttyTerminalSelectLineOptions);
 		options.ref = ref;
@@ -1391,7 +1248,7 @@ GhosttyVT::SelectionText(const TermPos& start, const TermPos& end,
 
 	GhosttySelection selection;
 	memset(&selection, 0, sizeof(selection));
-	if (_BufferPosToGridRef(start.x, start.y, selection.start)) {
+	if (_ScreenPosToGridRef(start.x, start.y, selection.start)) {
 		// The range end is exclusive; the selection end cell is the cell
 		// just before it.
 		TermPos inclusive(end);
@@ -1403,7 +1260,7 @@ GhosttyVT::SelectionText(const TermPos& start, const TermPos& end,
 		}
 
 		if (inclusive.y >= start.y
-			&& _BufferPosToGridRef(inclusive.x, inclusive.y,
+			&& _ScreenPosToGridRef(inclusive.x, inclusive.y,
 				selection.end)) {
 			selection.rectangle = false;
 
@@ -1449,4 +1306,120 @@ GhosttyVT::SelectionText(const TermPos& start, const TermPos& end,
 
 	fLocker.Unlock();
 	return result;
+}
+
+
+void
+GhosttyVT::ScrollViewport(GhosttyTerminalScrollViewportTag tag, intptr_t value)
+{
+	if (fTerminal == NULL)
+		return;
+
+	GhosttyTerminalScrollViewport behavior;
+	memset(&behavior, 0, sizeof(behavior));
+	behavior.tag = tag;
+	switch (tag) {
+		case GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA:
+			behavior.value.delta = value;
+			break;
+		case GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW:
+			behavior.value.row = (size_t)value;
+			break;
+		case GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT:
+			behavior.value.delta_prompt = value;
+			break;
+		case GHOSTTY_TERMINAL_SCROLL_VIEWPORT_TOP:
+		case GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM:
+		default:
+			break;
+	}
+
+	Lock();
+	ghostty_terminal_scroll_viewport(fTerminal, behavior);
+	Unlock();
+}
+
+
+bool
+GhosttyVT::GetScrollbar(GhosttyTerminalScrollbar& bar)
+{
+	memset(&bar, 0, sizeof(bar));
+	if (fTerminal == NULL)
+		return false;
+
+	Lock();
+	bool result = ghostty_terminal_get(fTerminal,
+		GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar) == GHOSTTY_SUCCESS;
+	Unlock();
+	return result;
+}
+
+
+bool
+GhosttyVT::SetSelection(const GhosttySelection& selection)
+{
+	if (fTerminal == NULL)
+		return false;
+
+	Lock();
+	bool result = ghostty_terminal_set(fTerminal,
+		GHOSTTY_TERMINAL_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS;
+	Unlock();
+	return result;
+}
+
+
+void
+GhosttyVT::ClearSelection()
+{
+	if (fTerminal == NULL)
+		return;
+
+	Lock();
+	ghostty_terminal_set(fTerminal, GHOSTTY_TERMINAL_OPT_SELECTION, NULL);
+	Unlock();
+}
+
+
+bool
+GhosttyVT::GetSelection(GhosttySelection& selection)
+{
+	memset(&selection, 0, sizeof(selection));
+	if (fTerminal == NULL)
+		return false;
+
+	Lock();
+	bool result = ghostty_terminal_get(fTerminal,
+		GHOSTTY_TERMINAL_DATA_SELECTION, &selection) == GHOSTTY_SUCCESS;
+	Unlock();
+	return result;
+}
+
+
+bool
+GhosttyVT::SelectAll(GhosttySelection& selection)
+{
+	memset(&selection, 0, sizeof(selection));
+	if (fTerminal == NULL)
+		return false;
+
+	Lock();
+	bool result = ghostty_terminal_select_all(fTerminal, &selection)
+		== GHOSTTY_SUCCESS;
+	Unlock();
+	return result;
+}
+
+
+TermPos
+GhosttyVT::_ReadCursorPos() const
+{
+	GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(
+		GhosttyRenderStateCursor);
+	if (ghostty_render_state_get(fRenderState,
+			GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor) == GHOSTTY_SUCCESS
+		&& cursor.viewport_has_value) {
+		return TermPos((int32)cursor.viewport_x, (int32)cursor.viewport_y);
+	}
+	return TermPos(-1, -1);
 }

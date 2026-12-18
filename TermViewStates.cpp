@@ -915,8 +915,8 @@ TermView::HyperLinkState::_GetHyperLinkAt(BPoint where, bool pathPrefixOnly,
 		BString uri;
 		int32 startX = pos.x;
 		int32 endX = pos.x + 1;
-		if (fView->fShell->Ghostty()->HyperlinkSpan(pos.y, pos.x, uri,
-				startX, endX)) {
+		if (fView->fShell->Ghostty()->HyperlinkSpan(
+				fView->_ScreenRow(pos.y), pos.x, uri, startX, endX)) {
 			_start = TermPos(startX, pos.y);
 			_end = TermPos(endX, pos.y);
 			_link = HyperLink(uri, HyperLink::TYPE_OSC_URL);

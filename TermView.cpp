@@ -287,6 +287,9 @@ TermView::_InitObject(const ShellParameters& shellParameters)
 	fCursorForeColor = fTextBackColor;
 	fCursorBackColor = fTextForeColor;
 	fScrollOffset = 0;
+	fScrollTotal = 0;
+	fScrollTop = 0;
+	fScrollLen = 0;
 	fLastSyncTime = 0;
 	fScrolledSinceLastSync = 0;
 	fSyncRunner = NULL;
@@ -454,7 +457,7 @@ TermView::BackgroundColor()
 int32
 TermView::_LineAt(float y) const
 {
-	int32 location = int32(y + fScrollOffset);
+	int32 location = int32(y);
 
 	// Make sure negative offsets are rounded towards the lower neighbor, too.
 	if (location < 0)
@@ -467,7 +470,20 @@ TermView::_LineAt(float y) const
 inline float
 TermView::_LineOffset(int32 index) const
 {
-	return index * fFontHeight - fScrollOffset;
+	return index * fFontHeight;
+}
+
+
+//! Convert a viewport row (0 = top of the visible viewport) to an absolute
+//! screen row (0 = oldest scrollback row).
+int32
+TermView::_ScreenRow(int32 viewportRow) const
+{
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	GhosttyTerminalScrollbar bar;
+	if (ghostty == NULL || !ghostty->GetScrollbar(bar))
+		return viewportRow;
+	return viewportRow + (int32)bar.offset;
 }
 
 
@@ -835,8 +851,11 @@ TermView::SetTermFont(const BFont *font)
 		: PrefHandler::Default()->getBoldStyle(PREF_BOLD_STYLE);
 
 	_ScrollTo(0, false);
-	if (fScrollBar != NULL)
+	if (fScrollBar != NULL) {
 		fScrollBar->SetSteps(fFontHeight, fFontHeight * fRows);
+		_ResetScrollBarCache();
+		_UpdateScrollBarRange();
+	}
 
 	// Let libghostty know the cell pixel size (needed for image placement).
 	if (fShell != NULL && fShell->Ghostty() != NULL) {
@@ -850,8 +869,11 @@ void
 TermView::SetScrollBar(BScrollBar *scrollBar)
 {
 	fScrollBar = scrollBar;
-	if (fScrollBar != NULL)
+	if (fScrollBar != NULL) {
 		fScrollBar->SetSteps(fFontHeight, fFontHeight * fRows);
+		_ResetScrollBarCache();
+		_UpdateScrollBarRange();
+	}
 }
 
 
@@ -1567,23 +1589,50 @@ TermView::_UpdateScrollBarRange()
 	if (fScrollBar == NULL)
 		return;
 
-	int32 historySize;
-	if (fShell != NULL && fShell->Ghostty() != NULL) {
-		historySize = fShell->Ghostty()->ScrollbackRows();
-	} else {
-		BAutolock _(fTextBuffer);
-		historySize = fTextBuffer->HistorySize();
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty == NULL)
+		return;
+
+	GhosttyTerminalScrollbar bar;
+	if (!ghostty->GetScrollbar(bar))
+		return;
+
+	if (bar.total == fScrollTotal && bar.offset == fScrollTop
+		&& bar.len == fScrollLen) {
+		return;
 	}
+	fScrollTotal = bar.total;
+	fScrollTop = bar.offset;
+	fScrollLen = bar.len;
 
-	float viewHeight = fRows * fFontHeight;
-	float historyHeight = (float)historySize * fFontHeight;
+	// Scrollbar values are in pixels: 0 is the bottom (active area) and
+	// -(total - len) * fFontHeight is the top of the scrollback.
+	size_t maxRow = bar.total > bar.len ? bar.total - bar.len : 0;
+	float maxOffset = -(float)maxRow * fFontHeight;
+	float totalHeight = (float)bar.total * fFontHeight;
+	float viewHeight = (float)bar.len * fFontHeight;
 
-//debug_printf("TermView::_UpdateScrollBarRange(): history: %ld, range: %f - 0\n",
-//historySize, -historyHeight);
+	fScrollBar->SetRange(maxOffset, 0);
+	if (totalHeight > 0)
+		fScrollBar->SetProportion(viewHeight / totalHeight);
 
-	fScrollBar->SetRange(-historyHeight, 0);
-	if (historySize > 0)
-		fScrollBar->SetProportion(viewHeight / (viewHeight + historyHeight));
+	size_t rowsFromBottom = maxRow > bar.offset ? maxRow - bar.offset : 0;
+	float value = -(float)rowsFromBottom * fFontHeight;
+	if (value != fScrollBar->Value()) {
+		// Keep our scroll value in sync first so the resulting ScrollTo()
+		// call is a no-op (the terminal's viewport is already there).
+		fScrollOffset = value;
+		fScrollBar->SetValue(value);
+	}
+}
+
+
+void
+TermView::_ResetScrollBarCache()
+{
+	fScrollTotal = (uint64)-1;
+	fScrollTop = (uint64)-1;
+	fScrollLen = (uint64)-1;
 }
 
 
@@ -2310,38 +2359,47 @@ TermView::GetSupportedSuites(BMessage* message)
 void
 TermView::ScrollTo(BPoint where)
 {
-//debug_printf("TermView::ScrollTo(): %f -> %f\n", fScrollOffset, where.y);
-	float diff = where.y - fScrollOffset;
-	if (diff == 0)
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty == NULL)
 		return;
 
-	float bottom = Bounds().bottom;
-	int32 oldFirstLine = _LineAt(0);
-	int32 oldLastLine = _LineAt(bottom);
-	int32 newFirstLine = _LineAt(diff);
-	int32 newLastLine = _LineAt(bottom + diff);
+	GhosttyTerminalScrollbar bar;
+	if (!ghostty->GetScrollbar(bar))
+		return;
 
-	fScrollOffset = where.y;
+	// Scrollbar values are in pixels: 0 is the bottom, negative values
+	// scroll up. Quantize to whole lines and clamp to the scrollable range.
+	size_t maxRow = bar.total > bar.len ? bar.total - bar.len : 0;
+	float maxOffset = -(float)maxRow * fFontHeight;
+	float y = where.y;
+	if (y > 0)
+		y = 0;
+	if (y < maxOffset)
+		y = maxOffset;
+	int32 rowsFromBottom = (int32)(y / fFontHeight);
+	y = (float)rowsFromBottom * fFontHeight;
+	if (y == fScrollOffset)
+		return;
 
-	// invalidate the current cursor position before scrolling
-	_InvalidateTextRect(fCursor.x, fCursor.y, fCursor.x, fCursor.y);
+	fScrollOffset = y;
 
-	// scroll contents
-	BRect destRect(Frame().OffsetToCopy(Bounds().LeftTop()));
-	BRect sourceRect(destRect.OffsetByCopy(0, diff));
-//debug_printf("CopyBits(((%f, %f) - (%f, %f)) -> (%f, %f) - (%f, %f))\n",
-//sourceRect.left, sourceRect.top, sourceRect.right, sourceRect.bottom,
-//destRect.left, destRect.top, destRect.right, destRect.bottom);
-	CopyBits(sourceRect, destRect);
+	size_t row = (size_t)((int32)maxRow + rowsFromBottom);
+	if (row == bar.offset)
+		return;
 
-	// the text buffer is the source of truth; just redraw the affected lines
-	if (newFirstLine != oldFirstLine || newLastLine != oldLastLine) {
-		TextBufferSyncLocker _(this);
-		if (diff < 0)
-			_SynchronizeWithTextBuffer(newFirstLine, oldFirstLine - 1);
-		else
-			_SynchronizeWithTextBuffer(oldLastLine + 1, newLastLine);
-	}
+	ghostty->ScrollViewport(GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW,
+		(intptr_t)row);
+
+	// The whole viewport changed: rebuild the buffer from the render state
+	// and redraw everything.
+	TextBufferSyncLocker _(this);
+	ghostty->Update(fTextBuffer);
+	fTextBuffer->DirtyInfo().Reset();
+	Invalidate();
+	_UpdateScrollBarRange();
+	fCursor = fTextBuffer->Cursor();
+	_ActivateCursor(false);
+	fVisibleTextBufferChanged = true;
 }
 
 
@@ -2739,6 +2797,10 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 		_ActivateCursor(false);
 	}
 
+	// Keep the scroll bar in sync with the terminal (total rows and viewport
+	// position can change with new output).
+	_UpdateScrollBarRange();
+
 	info.Reset();
 }
 
@@ -3003,8 +3065,13 @@ TermView::_SelectWord(BPoint where, bool extend, bool useInitialSelection)
 	TermPos pos = _ConvertToTerminal(where);
 	TermPos start, end;
 	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
-	if (ghostty == NULL || !ghostty->SelectWordAt(pos.x, pos.y, start, end))
+	int32 offset = _ScreenRow(0);
+	if (ghostty == NULL
+		|| !ghostty->SelectWordAt(pos.x, pos.y + offset, start, end))
 		return;
+	// Selection ranges are stored in viewport rows for now.
+	start.y -= offset;
+	end.y -= offset;
 
 	if (extend) {
 		if (start
@@ -3028,8 +3095,13 @@ TermView::_SelectLine(BPoint where, bool extend, bool useInitialSelection)
 	TermPos pos = _ConvertToTerminal(where);
 	TermPos start, end;
 	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
-	if (ghostty == NULL || !ghostty->SelectLineAt(pos.x, pos.y, start, end))
+	int32 offset = _ScreenRow(0);
+	if (ghostty == NULL
+		|| !ghostty->SelectLineAt(pos.x, pos.y + offset, start, end))
 		return;
+	// Selection ranges are stored in viewport rows for now.
+	start.y -= offset;
+	end.y -= offset;
 
 	if (extend) {
 		if (start
@@ -3199,8 +3271,14 @@ TermView::_GetSelectionText(BString& text) const
 	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
 	if (ghostty == NULL)
 		return false;
-	return ghostty->SelectionText(fSelection.Start(), fSelection.End(),
-		text);
+	// Selection ranges are stored in viewport rows for now; convert to
+	// absolute screen rows for libghostty.
+	int32 offset = _ScreenRow(0);
+	TermPos start(fSelection.Start());
+	TermPos end(fSelection.End());
+	start.y += offset;
+	end.y += offset;
+	return ghostty->SelectionText(start, end, text);
 }
 
 
@@ -3247,8 +3325,9 @@ TermView::InitiateDrag()
 void
 TermView::_ScrollTo(float y, bool scrollGfx)
 {
-	if (!scrollGfx)
-		fScrollOffset = y;
+	// Scrolling is handled by ScrollTo(), either via the scroll bar or
+	// directly. The scrollGfx flag is kept for the existing callers.
+	(void)scrollGfx;
 
 	if (fScrollBar != NULL)
 		fScrollBar->SetValue(y);
