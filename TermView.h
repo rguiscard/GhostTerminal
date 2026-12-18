@@ -245,6 +245,7 @@ private:
 			void				_InvalidateScreenRange(const TermPos& start,
 									const TermPos& end);
 			void				_SyncSelectionFromTerminal();
+			void				_RefreshAfterViewportChange();
 			void				_PushColorsToGhostty();
 			void				_SecondaryMouseButtonDropped(BMessage* message);
 			void				_DoSecondaryMouseDropAction(BMessage* message);
@@ -258,7 +259,6 @@ private:
 			void				_WritePTY(const char* text, int32 numBytes);
 
 			// selection
-			float				_MouseDistanceSinceLastClick(BPoint where);
 			bool				_GetSelectionText(BString& text) const;
 			void				_Select(TermPos start, TermPos end,
 									bool inclusive, bool setInitialSelection);
@@ -266,10 +266,6 @@ private:
 									bool useInitialSelection);
 			void				_Deselect();
 			bool				_HasSelection() const;
-			void				_SelectWord(BPoint where, bool extend,
-									bool useInitialSelection);
-			void				_SelectLine(BPoint where, bool extend,
-									bool useInitialSelection);
 
 			void				_AddHighlight(Highlight* highlight);
 			void				_RemoveHighlight(Highlight* highlight);
@@ -355,7 +351,6 @@ private:
 			int32				fScrBufSize;
 				// TODO: That's the history capacity -- only needed
 				// until the text buffer is created.
-			float				fAutoScrollSpeed;
 
 			// redraw management
 
@@ -363,7 +358,6 @@ private:
 			Highlight			fSelection;
 			TermPos				fInitialSelectionStart;
 			TermPos				fInitialSelectionEnd;
-			BPoint				fLastClickPoint;
 
 			HighlightList		fHighlights;
 

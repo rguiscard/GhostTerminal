@@ -47,13 +47,6 @@
 #define B_TRANSLATION_CONTEXT "Terminal TermView"
 
 
-// selection granularity
-enum {
-	SELECT_CHARS,
-	SELECT_WORDS,
-	SELECT_LINES
-};
-
 static const uint32 kAutoScroll = 'AScr';
 
 static const uint32 kMessageOpenLink = 'OLnk';
@@ -519,6 +512,10 @@ void
 TermView::DefaultState::MouseDown(BPoint where, int32 buttons, int32 modifiers)
 {
 	if (fView->TextBuffer()->IsMouseTracking()) {
+		GhosttyVT* ghostty = fView->fShell != NULL
+			? fView->fShell->Ghostty() : NULL;
+		if (ghostty != NULL)
+			ghostty->GestureReset();
 		fView->_SendMouseEvent(where, buttons, modifiers, false, false);
 		return;
 	}
@@ -583,10 +580,43 @@ TermView::DefaultState::_CheckEnterHyperLinkState(int32 modifiers)
 TermView::SelectState::SelectState(TermView* view)
 	:
 	StandardBaseState(view),
-	fSelectGranularity(SELECT_CHARS),
-	fCheckMouseTracking(false),
-	fMouseTracking(false)
+	fLastMousePos(0, 0)
 {
+}
+
+
+void
+TermView::SelectState::_StopAutoScroll()
+{
+	if (fView->fAutoScrollRunner != NULL) {
+		delete fView->fAutoScrollRunner;
+		fView->fAutoScrollRunner = NULL;
+	}
+}
+
+
+void
+TermView::SelectState::_ApplyGestureSelection(
+	const GhosttySelection* selection, bool clearWhenNull)
+{
+	if (selection == NULL) {
+		if (clearWhenNull)
+			fView->_Deselect();
+		return;
+	}
+
+	GhosttyVT* ghostty = fView->fShell != NULL
+		? fView->fShell->Ghostty() : NULL;
+	if (ghostty == NULL)
+		return;
+
+	BAutolock _(fView->fTextBuffer);
+	ghostty->SetSelection(*selection);
+	// The render state carries the per-row selection ranges used for
+	// drawing, so refresh it right away and redraw the selection.
+	ghostty->Update(fView->fTextBuffer);
+	fView->fTextBuffer->DirtyInfo().Reset();
+	fView->_SyncSelectionFromTerminal();
 }
 
 
@@ -621,46 +651,52 @@ TermView::SelectState::Prepare(BPoint where, int32 modifiers)
 		}
 	}
 
-	// If mouse has moved too much, disable double/triple click.
-	if (fView->_MouseDistanceSinceLastClick(where) > 8)
-		clicks = 1;
-
 	fView->SetMouseEventMask(B_POINTER_EVENTS | B_KEYBOARD_EVENTS,
 		B_NO_POINTER_HISTORY | B_LOCK_WINDOW_FOCUS);
 
-	TermPos clickPos = fView->_ConvertToScreen(where);
+	fLastMousePos = where;
 
-	if (modifiers & B_SHIFT_KEY) {
-		fView->fInitialSelectionStart = clickPos;
-		fView->fInitialSelectionEnd = clickPos;
-		fView->_ExtendSelection(fView->fInitialSelectionStart, true, false);
-	} else {
-		fView->_Deselect();
-		fView->fInitialSelectionStart = clickPos;
-		fView->fInitialSelectionEnd = clickPos;
-	}
+	TermPos clickPos = fView->_ConvertToScreen(where);
+	TermPos viewportPos = fView->_ConvertToTerminal(where);
 
 	// If clicks larger than 3, reset mouse click counter.
 	clicks = (clicks - 1) % 3 + 1;
 
-	switch (clicks) {
-		case 1:
-			fCheckMouseTracking = true;
-			fSelectGranularity = SELECT_CHARS;
-			break;
-
-		case 2:
-			fView->_SelectWord(where, (modifiers & B_SHIFT_KEY) != 0, false);
-			fMouseTracking = true;
-			fSelectGranularity = SELECT_WORDS;
-			break;
-
-		case 3:
-			fView->_SelectLine(where, (modifiers & B_SHIFT_KEY) != 0, false);
-			fMouseTracking = true;
-			fSelectGranularity = SELECT_LINES;
-			break;
+	GhosttyVT* ghostty = fView->fShell != NULL
+		? fView->fShell->Ghostty() : NULL;
+	GhosttySelection selection;
+	bool hasSelection = false;
+	if (ghostty != NULL) {
+		hasSelection = ghostty->GesturePress(viewportPos.x, viewportPos.y,
+			where.x, where.y, clicks, selection);
 	}
+
+	if (modifiers & B_SHIFT_KEY) {
+		// Extend the existing selection to the clicked cell (or the word /
+		// line under it for double / triple clicks).
+		fView->fInitialSelectionStart = clickPos;
+		fView->fInitialSelectionEnd = clickPos;
+
+		if (!fView->_HasSelection())
+			return;
+
+		if (hasSelection && ghostty != NULL) {
+			TermPos start, end;
+			if (ghostty->SelectionToRange(selection, start, end)) {
+				if (start < fView->fSelection.Start())
+					fView->_ExtendSelection(start, false, false);
+				else if (end > fView->fSelection.End())
+					fView->_ExtendSelection(end, false, false);
+			}
+		} else
+			fView->_ExtendSelection(clickPos, true, false);
+		return;
+	}
+
+	fView->fInitialSelectionStart = clickPos;
+	fView->fInitialSelectionEnd = clickPos;
+
+	_ApplyGestureSelection(hasSelection ? &selection : NULL, true);
 }
 
 
@@ -683,76 +719,43 @@ TermView::SelectState::MouseMoved(BPoint where, uint32 transit,
 	if (_StandardMouseMoved(where, modifiers))
 		return;
 
-	if (fCheckMouseTracking) {
-		if (fView->_MouseDistanceSinceLastClick(where) > 9)
-			fMouseTracking = true;
-	}
-	if (!fMouseTracking)
+	GhosttyVT* ghostty = fView->fShell != NULL
+		? fView->fShell->Ghostty() : NULL;
+	if (ghostty == NULL)
 		return;
 
-	bool doAutoScroll = false;
+	fLastMousePos = where;
 
-	if (where.y < 0) {
-		doAutoScroll = true;
-		fView->fAutoScrollSpeed = where.y;
-		where.x = 0;
-		where.y = 0;
-	}
+	TermPos viewportPos = fView->_ConvertToTerminal(where);
+	GhosttySelection selection;
+	GhosttySelectionGestureAutoscroll autoscroll;
+	bool hasSelection = ghostty->GestureDrag(viewportPos.x, viewportPos.y,
+		where.x, where.y, selection, autoscroll);
 
-	BRect bounds(fView->Bounds());
-	if (where.y > bounds.bottom) {
-		doAutoScroll = true;
-		fView->fAutoScrollSpeed = where.y - bounds.bottom;
-		where.x = bounds.right;
-		where.y = bounds.bottom;
-	}
+	if (hasSelection)
+		_ApplyGestureSelection(&selection, false);
 
-	if (doAutoScroll) {
+	if (autoscroll != GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE) {
 		if (fView->fAutoScrollRunner == NULL) {
 			BMessage message(kAutoScroll);
 			fView->fAutoScrollRunner = new (std::nothrow) BMessageRunner(
 				BMessenger(fView), &message, 10000);
 		}
-	} else {
-		delete fView->fAutoScrollRunner;
-		fView->fAutoScrollRunner = NULL;
-	}
-
-	switch (fSelectGranularity) {
-		case SELECT_CHARS:
-		{
-			// If we just start selecting, we first select the initially
-			// hit char, so that we get a proper initial selection -- the char
-			// in question, which will thus always be selected, regardless of
-			// whether selecting forward or backward.
-			if (fView->fInitialSelectionStart == fView->fInitialSelectionEnd) {
-				fView->_Select(fView->fInitialSelectionStart,
-					fView->fInitialSelectionEnd, true, true);
-			}
-
-			fView->_ExtendSelection(fView->_ConvertToScreen(where), true,
-				true);
-			break;
-		}
-		case SELECT_WORDS:
-			fView->_SelectWord(where, true, true);
-			break;
-		case SELECT_LINES:
-			fView->_SelectLine(where, true, true);
-			break;
-	}
+	} else
+		_StopAutoScroll();
 }
 
 
 void
 TermView::SelectState::MouseUp(BPoint where, int32 buttons)
 {
-	fCheckMouseTracking = false;
-	fMouseTracking = false;
+	_StopAutoScroll();
 
-	if (fView->fAutoScrollRunner != NULL) {
-		delete fView->fAutoScrollRunner;
-		fView->fAutoScrollRunner = NULL;
+	GhosttyVT* ghostty = fView->fShell != NULL
+		? fView->fShell->Ghostty() : NULL;
+	if (ghostty != NULL) {
+		TermPos viewportPos = fView->_ConvertToTerminal(where);
+		ghostty->GestureRelease(viewportPos.x, viewportPos.y);
 	}
 
 	// When releasing the first mouse button, we copy the selected text to the
@@ -772,19 +775,32 @@ TermView::SelectState::MouseUp(BPoint where, int32 buttons)
 void
 TermView::SelectState::_AutoScrollUpdate()
 {
-	if (fMouseTracking && fView->fAutoScrollRunner != NULL
-		&& fView->fScrollBar != NULL) {
-		float value = fView->fScrollBar->Value();
-		fView->_ScrollTo(value + fView->fAutoScrollSpeed, true);
-		if (fView->fAutoScrollSpeed < 0) {
-			fView->_ExtendSelection(
-				fView->_ConvertToScreen(BPoint(0, 0)), true, true);
-		} else {
-			fView->_ExtendSelection(
-				fView->_ConvertToScreen(fView->Bounds().RightBottom()), true,
-				true);
-		}
+	if (fView->fAutoScrollRunner == NULL)
+		return;
+
+	GhosttyVT* ghostty = fView->fShell != NULL
+		? fView->fShell->Ghostty() : NULL;
+	if (ghostty == NULL) {
+		_StopAutoScroll();
+		return;
 	}
+
+	TermPos viewportPos = fView->_ConvertToTerminal(fLastMousePos);
+	GhosttySelection selection;
+	GhosttySelectionGestureAutoscroll autoscroll;
+	bool hasSelection = ghostty->GestureAutoscrollTick(viewportPos.x,
+		viewportPos.y, fLastMousePos.x, fLastMousePos.y, selection,
+		autoscroll);
+
+	if (hasSelection)
+		_ApplyGestureSelection(&selection, false);
+
+	// The gesture scrolled the viewport one row; rebuild the buffer and
+	// redraw everything.
+	fView->_RefreshAfterViewportChange();
+
+	if (autoscroll == GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE)
+		_StopAutoScroll();
 }
 
 

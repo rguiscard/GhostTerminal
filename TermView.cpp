@@ -1099,6 +1099,9 @@ void
 TermView::Clear()
 {
 	_Deselect();
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty != NULL)
+		ghostty->GestureReset();
 
 	{
 		BAutolock _(fTextBuffer);
@@ -2257,7 +2260,6 @@ TermView::MessageReceived(BMessage *message)
 				_SendMouseEvent(where, buttons, modifiers(), false, false,
 					deltaY > 0 ? MOUSE_WHEEL_DOWN : MOUSE_WHEEL_UP);
 				fMouseButtons = buttons;
-				fLastClickPoint = where;
 			} else {
 				// let the BView's implementation handle the standard scrolling
 				BView::MessageReceived(message);
@@ -2436,11 +2438,23 @@ TermView::ScrollTo(BPoint where)
 
 	// The whole viewport changed: rebuild the buffer from the render state
 	// and redraw everything.
+	_RefreshAfterViewportChange();
+}
+
+
+void
+TermView::_RefreshAfterViewportChange()
+{
+	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+	if (ghostty == NULL)
+		return;
+
 	TextBufferSyncLocker _(this);
 	ghostty->Update(fTextBuffer);
 	fTextBuffer->DirtyInfo().Reset();
 	Invalidate();
 	_UpdateScrollBarRange();
+	_SyncSelectionFromTerminal();
 	fCursor = fTextBuffer->Cursor();
 	_ActivateCursor(false);
 	fVisibleTextBufferChanged = true;
@@ -2648,6 +2662,9 @@ TermView::_SynchronizeWithTextBuffer(int32 visibleDirtyTop,
 
 	// Simple case first -- complete invalidation.
 	if (info.invalidateAll) {
+		GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
+		if (ghostty != NULL)
+			ghostty->GestureReset();
 		Invalidate();
 		_UpdateScrollBarRange();
 		// The selection is tracked by libghostty: keep it across resize and
@@ -2730,15 +2747,6 @@ TermView::_WritePTY(const char* text, int32 numBytes)
 }
 
 
-//! Returns the square of the actual pixel distance between both points
-float
-TermView::_MouseDistanceSinceLastClick(BPoint where)
-{
-	return (fLastClickPoint.x - where.x) * (fLastClickPoint.x - where.x)
-		+ (fLastClickPoint.y - where.y) * (fLastClickPoint.y - where.y);
-}
-
-
 void
 TermView::_SendMouseEvent(BPoint where, int32 buttons, int32 modifiers,
 	bool motion, bool upEvent, int wheelButtons)
@@ -2808,7 +2816,6 @@ TermView::MouseDown(BPoint where)
 	fActiveState->MouseDown(where, buttons, fModifiers);
 
 	fMouseButtons = buttons;
-	fLastClickPoint = where;
 }
 
 
@@ -2946,60 +2953,6 @@ bool
 TermView::_HasSelection() const
 {
 	return !fSelection.IsEmpty();
-}
-
-
-void
-TermView::_SelectWord(BPoint where, bool extend, bool useInitialSelection)
-{
-	BAutolock _(fTextBuffer);
-
-	TermPos pos = _ConvertToScreen(where);
-	TermPos start, end;
-	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
-	if (ghostty == NULL
-		|| !ghostty->SelectWordAt(pos.x, pos.y, start, end))
-		return;
-
-	if (extend) {
-		if (start
-				< (useInitialSelection
-					? fInitialSelectionStart : fSelection.Start())) {
-			_ExtendSelection(start, false, useInitialSelection);
-		} else if (end
-				> (useInitialSelection
-					? fInitialSelectionEnd : fSelection.End())) {
-			_ExtendSelection(end, false, useInitialSelection);
-		} else if (useInitialSelection)
-			_Select(start, end, false, false);
-	} else
-		_Select(start, end, false, !useInitialSelection);
-}
-
-
-void
-TermView::_SelectLine(BPoint where, bool extend, bool useInitialSelection)
-{
-	TermPos pos = _ConvertToScreen(where);
-	TermPos start, end;
-	GhosttyVT* ghostty = fShell != NULL ? fShell->Ghostty() : NULL;
-	if (ghostty == NULL
-		|| !ghostty->SelectLineAt(pos.x, pos.y, start, end))
-		return;
-
-	if (extend) {
-		if (start
-				< (useInitialSelection
-					? fInitialSelectionStart : fSelection.Start())) {
-			_ExtendSelection(start, false, useInitialSelection);
-		} else if (end
-				> (useInitialSelection
-					? fInitialSelectionEnd : fSelection.End())) {
-			_ExtendSelection(end, false, useInitialSelection);
-		} else if (useInitialSelection)
-			_Select(start, end, false, false);
-	} else
-		_Select(start, end, false, !useInitialSelection);
 }
 
 

@@ -64,6 +64,11 @@ GhosttyVT::GhosttyVT()
 	fMouseEncoder(NULL),
 	fMouseEvent(NULL),
 	fSearch(NULL),
+	fGesture(NULL),
+	fGesturePress(NULL),
+	fGestureDrag(NULL),
+	fGestureRelease(NULL),
+	fGestureAutoscrollTick(NULL),
 	fCellWidthPx(0),
 	fCellHeightPx(0),
 	fLocker("GhosttyVT"),
@@ -165,6 +170,46 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 		return B_NO_MEMORY;
 	}
 
+	result = ghostty_selection_gesture_new(NULL, &fGesture);
+	if (result != GHOSTTY_SUCCESS || fGesture == NULL) {
+		fGesture = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
+	result = ghostty_selection_gesture_event_new(NULL, &fGesturePress,
+		GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS);
+	if (result != GHOSTTY_SUCCESS || fGesturePress == NULL) {
+		fGesturePress = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
+	result = ghostty_selection_gesture_event_new(NULL, &fGestureDrag,
+		GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG);
+	if (result != GHOSTTY_SUCCESS || fGestureDrag == NULL) {
+		fGestureDrag = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
+	result = ghostty_selection_gesture_event_new(NULL, &fGestureRelease,
+		GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
+	if (result != GHOSTTY_SUCCESS || fGestureRelease == NULL) {
+		fGestureRelease = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
+	result = ghostty_selection_gesture_event_new(NULL,
+		&fGestureAutoscrollTick,
+		GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_AUTOSCROLL_TICK);
+	if (result != GHOSTTY_SUCCESS || fGestureAutoscrollTick == NULL) {
+		fGestureAutoscrollTick = NULL;
+		Free();
+		return B_NO_MEMORY;
+	}
+
 	_InstallCallbacks();
 
 	if (scrollbackLines > 0) {
@@ -180,6 +225,26 @@ GhosttyVT::Init(int columns, int rows, int32 scrollbackLines, Shell* shell,
 void
 GhosttyVT::Free()
 {
+	if (fGestureAutoscrollTick != NULL) {
+		ghostty_selection_gesture_event_free(fGestureAutoscrollTick);
+		fGestureAutoscrollTick = NULL;
+	}
+	if (fGestureRelease != NULL) {
+		ghostty_selection_gesture_event_free(fGestureRelease);
+		fGestureRelease = NULL;
+	}
+	if (fGestureDrag != NULL) {
+		ghostty_selection_gesture_event_free(fGestureDrag);
+		fGestureDrag = NULL;
+	}
+	if (fGesturePress != NULL) {
+		ghostty_selection_gesture_event_free(fGesturePress);
+		fGesturePress = NULL;
+	}
+	if (fGesture != NULL) {
+		ghostty_selection_gesture_free(fGesture, fTerminal);
+		fGesture = NULL;
+	}
 	if (fSearch != NULL) {
 		ghostty_search_free(fSearch);
 		fSearch = NULL;
@@ -1163,62 +1228,6 @@ GhosttyVT::_SelectionToRange(const GhosttySelection& sel, TermPos& start,
 
 
 bool
-GhosttyVT::SelectWordAt(int32 x, int32 y, TermPos& start, TermPos& end)
-{
-	if (fTerminal == NULL)
-		return false;
-
-	Lock();
-
-	bool result = false;
-	GhosttyGridRef ref;
-	if (_ScreenPosToGridRef(x, y, ref)) {
-		GhosttyTerminalSelectWordOptions options =
-			GHOSTTY_INIT_SIZED(GhosttyTerminalSelectWordOptions);
-		options.ref = ref;
-
-		GhosttySelection selection;
-		memset(&selection, 0, sizeof(selection));
-		if (ghostty_terminal_select_word(fTerminal, &options, &selection)
-				== GHOSTTY_SUCCESS) {
-			result = _SelectionToRange(selection, start, end);
-		}
-	}
-
-	Unlock();
-	return result;
-}
-
-
-bool
-GhosttyVT::SelectLineAt(int32 x, int32 y, TermPos& start, TermPos& end)
-{
-	if (fTerminal == NULL)
-		return false;
-
-	Lock();
-
-	bool result = false;
-	GhosttyGridRef ref;
-	if (_ScreenPosToGridRef(x, y, ref)) {
-		GhosttyTerminalSelectLineOptions options =
-			GHOSTTY_INIT_SIZED(GhosttyTerminalSelectLineOptions);
-		options.ref = ref;
-
-		GhosttySelection selection;
-		memset(&selection, 0, sizeof(selection));
-		if (ghostty_terminal_select_line(fTerminal, &options, &selection)
-				== GHOSTTY_SUCCESS) {
-			result = _SelectionToRange(selection, start, end);
-		}
-	}
-
-	Unlock();
-	return result;
-}
-
-
-bool
 GhosttyVT::SelectionText(const TermPos& start, const TermPos& end,
 	BString& text) const
 {
@@ -1420,6 +1429,14 @@ GhosttyVT::SelectionRange(TermPos& start, TermPos& end)
 }
 
 
+bool
+GhosttyVT::SelectionToRange(const GhosttySelection& selection, TermPos& start,
+	TermPos& end) const
+{
+	return _SelectionToRange(selection, start, end);
+}
+
+
 void
 GhosttyVT::SetSelectionRange(const TermPos& start, const TermPos& end)
 {
@@ -1577,4 +1594,249 @@ GhosttyVT::SearchSelectedMatch(GhosttySelection& selection)
 		GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &selection) == GHOSTTY_SUCCESS;
 	Unlock();
 	return result;
+}
+
+
+bool
+GhosttyVT::_ClampViewportPos(int32 x, int32 y, int32& clampedX,
+	int32& clampedY) const
+{
+	int32 columns = Columns();
+	int32 rows = Rows();
+	if (columns <= 0 || rows <= 0)
+		return false;
+
+	clampedX = x < 0 ? 0 : (x >= columns ? columns - 1 : x);
+	clampedY = y < 0 ? 0 : (y >= rows ? rows - 1 : y);
+	return true;
+}
+
+
+bool
+GhosttyVT::_ViewportPosToGridRef(int32 x, int32 y, GhosttyGridRef& ref) const
+{
+	if (fTerminal == NULL)
+		return false;
+
+	int32 clampedX, clampedY;
+	if (!_ClampViewportPos(x, y, clampedX, clampedY))
+		return false;
+
+	GhosttyPoint point;
+	point.tag = GHOSTTY_POINT_TAG_VIEWPORT;
+	point.value.coordinate.x = (uint16_t)clampedX;
+	point.value.coordinate.y = (uint32_t)clampedY;
+
+	ref = GhosttyGridRef{ NULL, 0, 0 };
+	return ghostty_terminal_grid_ref(fTerminal, point, &ref)
+		== GHOSTTY_SUCCESS;
+}
+
+
+void
+GhosttyVT::GestureReset()
+{
+	if (fGesture == NULL || fTerminal == NULL)
+		return;
+
+	Lock();
+	ghostty_selection_gesture_reset(fGesture, fTerminal);
+	Unlock();
+}
+
+
+bool
+GhosttyVT::GesturePress(int32 viewportX, int32 viewportY, double x, double y,
+	int32 clicks, GhosttySelection& out)
+{
+	memset(&out, 0, sizeof(out));
+	if (fGesture == NULL || fGesturePress == NULL || fTerminal == NULL)
+		return false;
+
+	if (clicks < 1)
+		clicks = 1;
+	if (clicks > 3)
+		clicks = 3;
+
+	Lock();
+
+	GhosttyGridRef ref;
+	if (!_ViewportPosToGridRef(viewportX, viewportY, ref)) {
+		Unlock();
+		return false;
+	}
+
+	GhosttySurfacePosition position;
+	position.x = x;
+	position.y = y;
+
+	// The platform supplies the click count (Haiku's app_server computes
+	// it from the mouse preferences), so the gesture's own timing is
+	// bypassed: each press in the loop counts as an immediate repeat.
+	uint64_t timeNs = 0;
+	uint64_t repeatIntervalNs = UINT64_MAX;
+	double repeatDistance = 1e9;
+
+	ghostty_selection_gesture_reset(fGesture, fTerminal);
+
+	bool result = false;
+	for (int32 i = 0; i < clicks; i++) {
+		ghostty_selection_gesture_event_set(fGesturePress,
+			GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
+		ghostty_selection_gesture_event_set(fGesturePress,
+			GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &position);
+		ghostty_selection_gesture_event_set(fGesturePress,
+			GHOSTTY_SELECTION_GESTURE_EVENT_OPT_TIME_NS, &timeNs);
+		ghostty_selection_gesture_event_set(fGesturePress,
+			GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_INTERVAL_NS,
+			&repeatIntervalNs);
+		ghostty_selection_gesture_event_set(fGesturePress,
+			GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_DISTANCE,
+			&repeatDistance);
+
+		GhosttySelection selection;
+		memset(&selection, 0, sizeof(selection));
+		GhosttyResult r = ghostty_selection_gesture_event(fGesture,
+			fTerminal, fGesturePress, &selection);
+		if (r == GHOSTTY_SUCCESS) {
+			out = selection;
+			result = true;
+		} else {
+			result = false;
+		}
+	}
+
+	Unlock();
+	return result;
+}
+
+
+bool
+GhosttyVT::GestureDrag(int32 viewportX, int32 viewportY, double x, double y,
+	GhosttySelection& out, GhosttySelectionGestureAutoscroll& autoscroll)
+{
+	memset(&out, 0, sizeof(out));
+	autoscroll = GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE;
+	if (fGesture == NULL || fGestureDrag == NULL || fTerminal == NULL)
+		return false;
+
+	Lock();
+
+	GhosttyGridRef ref;
+	if (!_ViewportPosToGridRef(viewportX, viewportY, ref)) {
+		Unlock();
+		return false;
+	}
+
+	GhosttySurfacePosition position;
+	position.x = x;
+	position.y = y;
+
+	GhosttySelectionGestureGeometry geometry;
+	geometry.columns = (uint32_t)Columns();
+	geometry.cell_width = fCellWidthPx > 0 ? fCellWidthPx : 1;
+	geometry.padding_left = 0;
+	geometry.screen_height = fCellHeightPx > 0
+		? (uint32_t)Rows() * fCellHeightPx : 1;
+
+	ghostty_selection_gesture_event_set(fGestureDrag,
+		GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
+	ghostty_selection_gesture_event_set(fGestureDrag,
+		GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &position);
+	ghostty_selection_gesture_event_set(fGestureDrag,
+		GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry);
+
+	GhosttySelection selection;
+	memset(&selection, 0, sizeof(selection));
+	GhosttyResult r = ghostty_selection_gesture_event(fGesture, fTerminal,
+		fGestureDrag, &selection);
+	if (r == GHOSTTY_SUCCESS)
+		out = selection;
+
+	ghostty_selection_gesture_get(fGesture, fTerminal,
+		GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL, &autoscroll);
+
+	Unlock();
+	return r == GHOSTTY_SUCCESS;
+}
+
+
+void
+GhosttyVT::GestureRelease(int32 viewportX, int32 viewportY)
+{
+	if (fGesture == NULL || fGestureRelease == NULL || fTerminal == NULL)
+		return;
+
+	Lock();
+
+	GhosttyGridRef ref;
+	if (_ViewportPosToGridRef(viewportX, viewportY, ref)) {
+		ghostty_selection_gesture_event_set(fGestureRelease,
+			GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
+	} else {
+		ghostty_selection_gesture_event_set(fGestureRelease,
+			GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, NULL);
+	}
+
+	ghostty_selection_gesture_event(fGesture, fTerminal, fGestureRelease,
+		NULL);
+
+	Unlock();
+}
+
+
+bool
+GhosttyVT::GestureAutoscrollTick(int32 viewportX, int32 viewportY, double x,
+	double y, GhosttySelection& out,
+	GhosttySelectionGestureAutoscroll& autoscroll)
+{
+	memset(&out, 0, sizeof(out));
+	autoscroll = GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE;
+	if (fGesture == NULL || fGestureAutoscrollTick == NULL
+		|| fTerminal == NULL) {
+		return false;
+	}
+
+	Lock();
+
+	int32 clampedX, clampedY;
+	if (!_ClampViewportPos(viewportX, viewportY, clampedX, clampedY)) {
+		Unlock();
+		return false;
+	}
+
+	GhosttyPointCoordinate viewport;
+	viewport.x = (uint16_t)clampedX;
+	viewport.y = (uint32_t)clampedY;
+
+	GhosttySurfacePosition position;
+	position.x = x;
+	position.y = y;
+
+	GhosttySelectionGestureGeometry geometry;
+	geometry.columns = (uint32_t)Columns();
+	geometry.cell_width = fCellWidthPx > 0 ? fCellWidthPx : 1;
+	geometry.padding_left = 0;
+	geometry.screen_height = fCellHeightPx > 0
+		? (uint32_t)Rows() * fCellHeightPx : 1;
+
+	ghostty_selection_gesture_event_set(fGestureAutoscrollTick,
+		GHOSTTY_SELECTION_GESTURE_EVENT_OPT_VIEWPORT, &viewport);
+	ghostty_selection_gesture_event_set(fGestureAutoscrollTick,
+		GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &position);
+	ghostty_selection_gesture_event_set(fGestureAutoscrollTick,
+		GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry);
+
+	GhosttySelection selection;
+	memset(&selection, 0, sizeof(selection));
+	GhosttyResult r = ghostty_selection_gesture_event(fGesture, fTerminal,
+		fGestureAutoscrollTick, &selection);
+	if (r == GHOSTTY_SUCCESS)
+		out = selection;
+
+	ghostty_selection_gesture_get(fGesture, fTerminal,
+		GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL, &autoscroll);
+
+	Unlock();
+	return r == GHOSTTY_SUCCESS;
 }

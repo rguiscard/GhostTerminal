@@ -97,11 +97,13 @@ public:
 
 private:
 			void				_AutoScrollUpdate();
+			void				_StopAutoScroll();
+			void				_ApplyGestureSelection(
+									const GhosttySelection* selection,
+									bool clearWhenNull);
 
 private:
-			int32				fSelectGranularity;
-			bool				fCheckMouseTracking;
-			bool				fMouseTracking;
+			BPoint				fLastMousePos;
 };
 
 

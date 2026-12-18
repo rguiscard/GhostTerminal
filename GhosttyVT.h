@@ -157,15 +157,13 @@ public:
 			// Derive the word/line selection at a screen position using
 			// libghostty's selection rules. On success returns the exclusive
 			// [start, end) range in screen coordinates.
-			bool				SelectWordAt(int32 x, int32 y,
-									TermPos& start, TermPos& end);
-			bool				SelectLineAt(int32 x, int32 y,
-									TermPos& start, TermPos& end);
 			bool				SelectAll(GhosttySelection& selection);
 
 			// Current selection as an exclusive [start, end) screen range.
 			// Returns false when there is no selection.
 			bool				SelectionRange(TermPos& start, TermPos& end);
+			bool				SelectionToRange(const GhosttySelection& selection,
+									TermPos& start, TermPos& end) const;
 
 			// Install an exclusive [start, end) screen range as the terminal's
 			// selection. An empty range clears the selection.
@@ -190,6 +188,23 @@ public:
 			bool				SelectionText(const TermPos& start,
 									const TermPos& end, BString& text) const;
 
+			// Selection gestures (libghostty GhosttySelectionGesture).
+			// `clicks` is the platform's click count (1..3); the gesture's
+			// own timing is bypassed and the count is applied directly.
+			// Returns true when `out` holds a selection.
+			bool				GesturePress(int32 viewportX, int32 viewportY,
+									double x, double y, int32 clicks,
+									GhosttySelection& out);
+			bool				GestureDrag(int32 viewportX, int32 viewportY,
+									double x, double y, GhosttySelection& out,
+									GhosttySelectionGestureAutoscroll& autoscroll);
+			void				GestureRelease(int32 viewportX, int32 viewportY);
+			bool				GestureAutoscrollTick(int32 viewportX,
+									int32 viewportY, double x, double y,
+									GhosttySelection& out,
+									GhosttySelectionGestureAutoscroll& autoscroll);
+			void				GestureReset();
+
 			// Locking
 			void				Lock();
 			void				Unlock();
@@ -207,6 +222,10 @@ private:
 									BString& uri);
 			bool				_ScreenPosToGridRef(int32 x, int32 y,
 									GhosttyGridRef& ref) const;
+			bool				_ViewportPosToGridRef(int32 x, int32 y,
+									GhosttyGridRef& ref) const;
+			bool				_ClampViewportPos(int32 x, int32 y,
+									int32& clampedX, int32& clampedY) const;
 			bool				_GridRefToScreenPos(const GhosttyGridRef& ref,
 									TermPos& pos) const;
 			bool				_SelectionToRange(const GhosttySelection& sel,
@@ -224,6 +243,11 @@ private:
 			GhosttyMouseEncoder	fMouseEncoder;
 			GhosttyMouseEvent	fMouseEvent;
 			GhosttySearch		fSearch;
+			GhosttySelectionGesture fGesture;
+			GhosttySelectionGestureEvent fGesturePress;
+			GhosttySelectionGestureEvent fGestureDrag;
+			GhosttySelectionGestureEvent fGestureRelease;
+			GhosttySelectionGestureEvent fGestureAutoscrollTick;
 			uint32				fCellWidthPx;
 			uint32				fCellHeightPx;
 			mutable BLocker		fLocker;
