@@ -674,9 +674,6 @@ TermView::SelectState::Prepare(BPoint where, int32 modifiers)
 	if (modifiers & B_SHIFT_KEY) {
 		// Extend the existing selection to the clicked cell (or the word /
 		// line under it for double / triple clicks).
-		fView->fInitialSelectionStart = clickPos;
-		fView->fInitialSelectionEnd = clickPos;
-
 		if (!fView->_HasSelection())
 			return;
 
@@ -684,17 +681,14 @@ TermView::SelectState::Prepare(BPoint where, int32 modifiers)
 			TermPos start, end;
 			if (ghostty->SelectionToRange(selection, start, end)) {
 				if (start < fView->fSelection.Start())
-					fView->_ExtendSelection(start, false, false);
+					fView->_ExtendSelection(start, false);
 				else if (end > fView->fSelection.End())
-					fView->_ExtendSelection(end, false, false);
+					fView->_ExtendSelection(end, false);
 			}
 		} else
-			fView->_ExtendSelection(clickPos, true, false);
+			fView->_ExtendSelection(clickPos, true);
 		return;
 	}
-
-	fView->fInitialSelectionStart = clickPos;
-	fView->fInitialSelectionEnd = clickPos;
 
 	_ApplyGestureSelection(hasSelection ? &selection : NULL, true);
 }

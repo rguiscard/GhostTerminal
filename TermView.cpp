@@ -554,10 +554,6 @@ TermView::_SyncSelectionFromTerminal()
 			_InvalidateScreenRange(start, end);
 	}
 
-	if (!hasSelection && hadSelection) {
-		fInitialSelectionStart.SetTo(0, 0);
-		fInitialSelectionEnd.SetTo(0, 0);
-	}
 }
 
 
@@ -1081,8 +1077,6 @@ TermView::SelectAll()
 			ghostty->Update(fTextBuffer);
 			fTextBuffer->DirtyInfo().Reset();
 			_SyncSelectionFromTerminal();
-			fInitialSelectionStart = fSelection.Start();
-			fInitialSelectionEnd = fSelection.End();
 			return;
 		}
 	}
@@ -1091,7 +1085,7 @@ TermView::SelectAll()
 	GhosttyTerminalScrollbar bar;
 	if (ghostty != NULL && ghostty->GetScrollbar(bar))
 		totalRows = (int32)bar.total;
-	_Select(TermPos(0, 0), TermPos(0, totalRows), false, true);
+	_Select(TermPos(0, 0), TermPos(0, totalRows), false);
 }
 
 
@@ -2843,8 +2837,7 @@ TermView::MouseUp(BPoint where)
 
 //! Select a range of text.
 void
-TermView::_Select(TermPos start, TermPos end, bool inclusive,
-	bool setInitialSelection)
+TermView::_Select(TermPos start, TermPos end, bool inclusive)
 {
 	TextBufferSyncLocker _(this);
 
@@ -2882,11 +2875,6 @@ TermView::_Select(TermPos start, TermPos end, bool inclusive,
 
 	fSelection.SetRange(start, end);
 
-	if (setInitialSelection) {
-		fInitialSelectionStart = fSelection.Start();
-		fInitialSelectionEnd = fSelection.End();
-	}
-
 	if (ghostty != NULL) {
 		ghostty->SetSelectionRange(start, end);
 		// The render state carries the per-row selection ranges used for
@@ -2901,19 +2889,13 @@ TermView::_Select(TermPos start, TermPos end, bool inclusive,
 
 //! Extend selection (shift + mouse click).
 void
-TermView::_ExtendSelection(TermPos pos, bool inclusive,
-	bool useInitialSelection)
+TermView::_ExtendSelection(TermPos pos, bool inclusive)
 {
-	if (!useInitialSelection && !_HasSelection())
+	if (!_HasSelection())
 		return;
 
 	TermPos start = fSelection.Start();
 	TermPos end = fSelection.End();
-
-	if (useInitialSelection) {
-		start = fInitialSelectionStart;
-		end = fInitialSelectionEnd;
-	}
 
 	if (inclusive) {
 		if (pos >= start && pos >= end)
@@ -2921,11 +2903,9 @@ TermView::_ExtendSelection(TermPos pos, bool inclusive,
 	}
 
 	if (pos < start)
-		_Select(pos, end, false, !useInitialSelection);
+		_Select(pos, end, false);
 	else if (pos > end)
-		_Select(start, pos, false, !useInitialSelection);
-	else if (useInitialSelection)
-		_Select(start, end, false, false);
+		_Select(start, pos, false);
 }
 
 
@@ -2943,8 +2923,6 @@ TermView::_Deselect()
 	if (!fSelection.IsEmpty()) {
 		_InvalidateScreenRange(fSelection.Start(), fSelection.End());
 		fSelection.SetRange(TermPos(0, 0), TermPos(0, 0));
-		fInitialSelectionStart.SetTo(0, 0);
-		fInitialSelectionEnd.SetTo(0, 0);
 	}
 }
 
@@ -3109,8 +3087,6 @@ TermView::Find(const BString &str, bool forwardSearch, bool matchCase,
 	fCursor = fTextBuffer->Cursor();
 	_ActivateCursor(false);
 	_SyncSelectionFromTerminal();
-	fInitialSelectionStart = fSelection.Start();
-	fInitialSelectionEnd = fSelection.End();
 
 	return true;
 }

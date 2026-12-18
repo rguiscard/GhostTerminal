@@ -260,10 +260,8 @@ private:
 
 			// selection
 			bool				_GetSelectionText(BString& text) const;
-			void				_Select(TermPos start, TermPos end,
-									bool inclusive, bool setInitialSelection);
-			void				_ExtendSelection(TermPos, bool inclusive,
-									bool useInitialSelection);
+			void				_Select(TermPos start, TermPos end, bool inclusive);
+			void				_ExtendSelection(TermPos pos, bool inclusive);
 			void				_Deselect();
 			bool				_HasSelection() const;
 
@@ -356,8 +354,6 @@ private:
 
 			// selection
 			Highlight			fSelection;
-			TermPos				fInitialSelectionStart;
-			TermPos				fInitialSelectionEnd;
 
 			HighlightList		fHighlights;
 
