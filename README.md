@@ -58,4 +58,18 @@ And run it locally:
 $ ./objects.x86_64-cc15-release/GhostTerminal
 ```
 
+## gcat
+
+This is a small tool written in zig to display image on GhostTerminal using kitty graphic protocol.
+You can compile and run it like this:
+
+```
+$ cd gcat
+$ zig build
+$ zig build run -- /boot/system/data/artwork/HAIKU\ logo\ -\ white\ on\ blue\ -\ normal.png
+```
+
+![Screenshot](gcat/gcat.png)
+
 ## Known Bugs
+
