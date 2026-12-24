@@ -55,6 +55,7 @@ $ make
 And run it locally:
 
 ```
+$ export LIBRARY_PATH="/boot/home/libghostty-build/user/lib:$LIBRARY_PATH"
 $ ./objects.x86_64-cc15-release/GhostTerminal
 ```
 
