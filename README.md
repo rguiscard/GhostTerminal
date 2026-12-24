@@ -58,6 +58,12 @@ And run it locally:
 $ ./objects.x86_64-cc15-release/GhostTerminal
 ```
 
+### Example
+
+Here is a screenshot of [nanotodon.zig](https://github.com/rguiscard/nanotodon.zig) running inside:
+
+![Screenshot](nanotodon.png)
+
 ## gcat
 
 This is a small tool written in zig to display image on GhostTerminal using kitty graphic protocol.
